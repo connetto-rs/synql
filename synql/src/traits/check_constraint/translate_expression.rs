@@ -1040,8 +1040,8 @@ where
                 let (tokens, ty) = self.parse_value(value, type_hint)?;
                 Ok(Self::literal_operand(tokens, ty))
             }
-            Expr::IsNull(inner) => self.null_test(inner, true),
-            Expr::IsNotNull(inner) => self.null_test(inner, false),
+            Expr::IsNull { expr: inner, .. } => self.null_test(inner, true),
+            Expr::IsNotNull { expr: inner, .. } => self.null_test(inner, false),
             Expr::Like { negated, any: false, expr: text, pattern, escape_char: None } => {
                 self.like_operand(text, pattern, *negated, false)
             }

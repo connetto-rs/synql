@@ -6,10 +6,10 @@ use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const FUNCTIONS: &str = "
-CREATE FUNCTION not_mapped(TEXT) RETURNS BOOLEAN AS 'SELECT true' LANGUAGE SQL;
-CREATE FUNCTION is_lowercase_relation(REGCLASS) RETURNS BOOLEAN AS 'SELECT true' LANGUAGE SQL;
-CREATE FUNCTION is_shorter(shorter TEXT, longer TEXT) RETURNS BOOLEAN AS 'SELECT true' LANGUAGE SQL;
-CREATE FUNCTION has_prefix(TEXT, TEXT DEFAULT '') RETURNS BOOLEAN AS 'SELECT true' LANGUAGE SQL;
+CREATE FUNCTION not_mapped(TEXT) RETURNS BOOLEAN AS 'SELECT length($1) > 0' LANGUAGE SQL;
+CREATE FUNCTION is_lowercase_relation(REGCLASS) RETURNS BOOLEAN AS 'SELECT $1::text = lower($1::text)' LANGUAGE SQL;
+CREATE FUNCTION is_shorter(shorter TEXT, longer TEXT) RETURNS BOOLEAN AS 'SELECT length(shorter) < length(longer)' LANGUAGE SQL;
+CREATE FUNCTION has_prefix(TEXT, TEXT DEFAULT '') RETURNS BOOLEAN AS 'SELECT starts_with($1, $2)' LANGUAGE SQL;
 ";
 
 /// Generates a workspace for the table and returns the generation error.
