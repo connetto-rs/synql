@@ -193,6 +193,10 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
     }
 
     /// Adds an external crate to the workspace.
+    ///
+    /// The workspace TOML declares it only when a generated crate or a
+    /// [`member`](Self::member) inherits it with `workspace = true`, or while
+    /// the manifest of a member does not exist yet.
     #[must_use]
     #[inline]
     pub fn external_crate(mut self, external_crate: ExternalCrate) -> Self {
@@ -326,6 +330,12 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
     }
 
     /// Adds a member to the workspace.
+    ///
+    /// Generation reads the manifest at the `path` of the member, and the
+    /// workspace TOML declares the member only when a generated crate or a
+    /// member inherits it with `workspace = true`. While the manifest of a
+    /// member does not exist yet, every member and every
+    /// [`external_crate`](Self::external_crate) is declared.
     ///
     /// # Arguments
     /// * `member` - The member to add.

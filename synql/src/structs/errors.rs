@@ -142,6 +142,14 @@ pub enum Error {
     #[error("Workspace member `{0}` has no path")]
     /// A workspace member was declared without a path.
     WorkspaceMemberWithoutPath(String),
+    #[error("The manifest `{}` of a workspace member does not parse: {source}", path.display())]
+    /// The manifest of a workspace member is not valid TOML.
+    UnparsableMemberManifest {
+        /// Path of the member manifest.
+        path: std::path::PathBuf,
+        /// The parse error.
+        source: toml::de::Error,
+    },
     #[error("Schema lookup failed: {0}")]
     /// A schema object could not be resolved in the database.
     Lookup(#[from] sql_traits::errors::LookupError),
