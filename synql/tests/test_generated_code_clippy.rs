@@ -277,3 +277,36 @@ pub fn is_ordered(first: &i32, second: &i32) -> Result<(), std::fmt::Error> {
         ],
     );
 }
+
+const TEXT_KEYS: &str = "
+CREATE TABLE folders (
+    owner TEXT CHECK (owner <> ''),
+    name TEXT,
+    parent_owner TEXT,
+    parent_name TEXT,
+    PRIMARY KEY (owner, name),
+    FOREIGN KEY (parent_owner, parent_name) REFERENCES folders (owner, name)
+);
+CREATE TABLE shared_folders (
+    owner TEXT,
+    name TEXT,
+    PRIMARY KEY (owner, name),
+    FOREIGN KEY (owner, name) REFERENCES folders (owner, name)
+);";
+
+#[test]
+fn keys_of_cloned_and_checked_columns_pass_clippy() {
+    assert_clippy_accepts(TEXT_KEYS);
+}
+
+#[test]
+fn keys_of_a_single_crate_pass_clippy() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(TEXT_KEYS).expect("Unable to parse the schema");
+    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+    assert_clippy_accepts_with(
+        &db,
+        &temp_dir.path().join("clippy_workspace"),
+        SynQLBuilder::single_crate,
+        &[],
+    );
+}

@@ -869,7 +869,7 @@ impl<T: TableLike> TableSynLike for T where <T::DB as DatabaseLike>::Column: Col
 
 /// Spells `foreign_key` as `host (columns) REFERENCES referenced (columns)`,
 /// which names it whether or not the schema gave it a name.
-fn foreign_key_signature<DB: DatabaseLike>(
+pub(crate) fn foreign_key_signature<DB: DatabaseLike>(
     foreign_key: &DB::ForeignKey,
     database: &DB,
 ) -> Result<String, LookupError> {

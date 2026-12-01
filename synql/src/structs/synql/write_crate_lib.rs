@@ -173,6 +173,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             table.generate_belonging_to_decorators(self.database, workspace)?;
         let ancestral_primary_key_column_getters =
             table.generate_ancestral_primary_key_column_getters(self.database, workspace)?;
+        let key_items = self.key_items(table, workspace)?;
 
         let mut extra_implementations = Vec::new();
         for callback in &self.callbacks {
@@ -211,6 +212,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             #(#check_constraint_impls)*
             #record_validation_impl
             #(#ancestral_primary_key_column_getters)*
+            #key_items
             #(#extra_implementations)*
             #(#allow_tables_to_appear_in_same_query)*
         })

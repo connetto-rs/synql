@@ -658,6 +658,46 @@ pub trait ColumnSynLike: ColumnLike {
         })
     }
 
+    /// Returns the ident of the field of the table model holding this column,
+    /// which is also the ident of its Diesel column. A column named after a
+    /// reserved Diesel keyword, as `columns`, gets a `__` prefix.
+    fn model_field_ident(&self) -> Ident {
+        if is_reserved_diesel_keyword(self.column_name()) {
+            Ident::new(&format!("__{}", self.column_snake_name()), proc_macro2::Span::call_site())
+        } else {
+            self.column_snake_ident()
+        }
+    }
+
+    /// Returns the Rust type of the field of the table model holding this
+    /// column, an `Option` when the column is nullable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::ColumnTypeNotFound`] when the SQL type of the
+    /// column has no Rust type, and a lookup error when its nullability
+    /// cannot be resolved.
+    fn rust_type(
+        &self,
+        workspace: &Workspace,
+        database: &Self::DB,
+    ) -> Result<syn::Type, crate::Error> {
+        let external_postgres_type =
+            self.external_postgres_type(workspace, database).ok_or_else(|| {
+                crate::Error::ColumnTypeNotFound {
+                    table_name: self.table(database).table_name().to_string(),
+                    column_name: self.column_name().to_string(),
+                    sql_type: self.data_type(database).name(database).into_owned(),
+                }
+            })?;
+        let rust_type = external_postgres_type.rust_type();
+        Ok(if self.is_nullable(database)? {
+            syn::parse_quote!(Option<#rust_type>)
+        } else {
+            rust_type.clone()
+        })
+    }
+
     /// Generates the struct field tokens for this column.
     ///
     /// # Errors
@@ -670,39 +710,21 @@ pub trait ColumnSynLike: ColumnLike {
     ) -> Result<proc_macro2::TokenStream, crate::Error> {
         let column_name = self.column_name();
         let table = self.table(database);
-        let (sql_name_decorator, column_ident) = if is_reserved_diesel_keyword(column_name) {
-            let ident_str = format!("__{}", self.column_snake_name());
-            (
-                Some(quote! {#[table_model(sql_name = #column_name)]}),
-                Ident::new(&ident_str, proc_macro2::Span::call_site()),
-            )
-        } else {
-            (None, self.column_snake_ident())
-        };
+        let column_ident = self.model_field_ident();
+        let sql_name_decorator = is_reserved_diesel_keyword(column_name)
+            .then(|| quote! {#[table_model(sql_name = #column_name)]});
 
-        let external_postgres_type =
-            self.external_postgres_type(workspace, database).ok_or_else(|| {
-                crate::Error::ColumnTypeNotFound {
-                    table_name: table.table_name().to_string(),
-                    column_name: self.column_name().to_string(),
-                    sql_type: self.data_type(database).name(database).into_owned(),
-                }
-            })?;
+        let rust_type = self.rust_type(workspace, database)?;
         let documentation = self.column_doc(database)?.map(|doc| quote! { #[doc = #doc] });
-        let rust_type = external_postgres_type.rust_type();
-        let diesel_type = external_postgres_type.diesel_type();
         let mut sql_type_decorator = None;
-        if !["std", "core"].contains(&external_postgres_type.crate_name()) {
+        if let Some(external_postgres_type) = self.external_postgres_type(workspace, database)
+            && !["std", "core"].contains(&external_postgres_type.crate_name())
+        {
+            let diesel_type = external_postgres_type.diesel_type();
             sql_type_decorator = Some(quote! {
                 #[diesel(sql_type = #diesel_type)]
             });
         }
-
-        let rust_type = if self.is_nullable(database)? {
-            syn::parse_quote!(Option<#rust_type>)
-        } else {
-            rust_type.clone()
-        };
 
         // `surrogate_key` on the table already covers a key the database
         // assigns in full. A column generated as a constant holds a value
