@@ -36,18 +36,12 @@ struct KeyReference<'db, DB: DatabaseLike> {
     name: String,
 }
 
-/// Returns the name the `TableModel` derive gives the getter and the setters
-/// of `column`, as it strips a raw prefix and leading underscores and
-/// suffixes a name starting with a digit.
+/// Returns the name the `TableModel` derive gives the getter of `column`, as
+/// it strips a raw prefix and leading underscores, up to the suffix the derive
+/// adds to a name starting with a digit, which no key name ends with.
 fn derived_method_name<C: ColumnSynLike>(column: &C) -> String {
     let field_name = column.model_field_ident().to_string();
-    let clean_name = field_name.trim_start_matches("r#");
-    let trimmed = clean_name.trim_start_matches('_');
-    if trimmed.is_empty() || trimmed.starts_with(|character: char| character.is_ascii_digit()) {
-        format!("{clean_name}_field")
-    } else {
-        trimmed.to_owned()
-    }
+    field_name.trim_start_matches("r#").trim_start_matches('_').to_owned()
 }
 
 /// Returns the name of the getter of a reference whose host columns are
@@ -60,11 +54,7 @@ fn reference_name(pairs: &[(String, String)], referenced_singular: &str) -> Stri
         pairs.iter().map(|(host, referenced)| host.strip_suffix(referenced.as_str()));
     match prefixes.next() {
         Some(Some(prefix)) if !prefix.is_empty() && prefixes.all(|other| other == Some(prefix)) => {
-            if prefix.ends_with('_') {
-                format!("{prefix}key")
-            } else {
-                format!("{prefix}_key")
-            }
+            format!("{}_key", prefix.strip_suffix('_').unwrap_or(prefix))
         }
         _ => format!("{referenced_singular}_key"),
     }

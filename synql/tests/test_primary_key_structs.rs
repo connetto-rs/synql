@@ -40,6 +40,23 @@ CREATE TABLE tags (
     id UUID PRIMARY KEY,
     label TEXT NOT NULL
 );
+CREATE TABLE folders (
+    namespace_id UUID,
+    id UUID,
+    name TEXT NOT NULL,
+    PRIMARY KEY (namespace_id, id),
+    UNIQUE (namespace_id, name)
+);
+CREATE TABLE notes (
+    id UUID PRIMARY KEY,
+    folder_namespace_id UUID,
+    folder_id UUID,
+    shelf_namespace_id UUID,
+    shelf_name TEXT,
+    columns TEXT,
+    FOREIGN KEY (folder_namespace_id, folder_id) REFERENCES folders (namespace_id, id),
+    FOREIGN KEY (shelf_namespace_id, shelf_name) REFERENCES folders (namespace_id, name)
+);
 ";
 
 const ASSERTIONS_MANIFEST: &str = r#"[package]
@@ -51,7 +68,7 @@ edition = "2024"
 diesel = { workspace = true, features = ["sqlite", "returning_clauses_for_sqlite_3_35"] }
 diesel-builders.workspace = true
 rosetta-uuid.workspace = true
-demo-children.workspace = true
+demo-folders.workspace = true
 demo-parents.workspace = true
 demo-tags.workspace = true
 "#;
@@ -69,7 +86,7 @@ const ASSERTIONS_LIB: &str = r"//! Assertions over composite keys on SQLite.
 //! The key of a parent is never a child key.
 //!
 //! ```compile_fail,E0308
-//! fn key_of(parent: &demo_parents::Parent) -> demo_children::ChildKey {
+//! fn key_of(parent: &demo_parents::Parent) -> demo_parents::ChildKey {
 //!     parent.key()
 //! }
 //! ```
@@ -79,7 +96,6 @@ const ASSERTIONS_TEST: &str = r#"//! Assertions over composite keys on SQLite.
 
 use diesel::{connection::SimpleConnection, prelude::*};
 use diesel_builders::prelude::*;
-use demo_children::*;
 use demo_parents::*;
 use rosetta_uuid::Uuid;
 
@@ -111,6 +127,23 @@ fn connection() -> SqliteConnection {
                 id BLOB NOT NULL,
                 PRIMARY KEY (namespace_id, id),
                 FOREIGN KEY (namespace_id, id) REFERENCES children (namespace_id, id)
+            );
+            CREATE TABLE folders (
+                namespace_id BLOB NOT NULL,
+                id BLOB NOT NULL,
+                name TEXT NOT NULL,
+                PRIMARY KEY (namespace_id, id),
+                UNIQUE (namespace_id, name)
+            );
+            CREATE TABLE notes (
+                id BLOB PRIMARY KEY NOT NULL,
+                folder_namespace_id BLOB,
+                folder_id BLOB,
+                shelf_namespace_id BLOB,
+                shelf_name TEXT,
+                columns TEXT,
+                FOREIGN KEY (folder_namespace_id, folder_id) REFERENCES folders (namespace_id, id),
+                FOREIGN KEY (shelf_namespace_id, shelf_name) REFERENCES folders (namespace_id, name)
             );",
         )
         .expect("create the tables");
@@ -194,6 +227,29 @@ fn a_grandchild_key_converts_into_every_ancestor_key() {
         .expect("find the child row");
     assert_eq!(child.owner_key(), owner_key);
     assert_eq!(ParentKey::from(grandchild_key), ParentKey::from(child.key()));
+}
+
+#[test]
+fn a_table_keyed_by_one_column_reads_a_composite_reference_as_a_key() {
+    use demo_folders::*;
+
+    let mut connection = connection();
+    let folder_key = FolderKey { namespace_id: Uuid::new_v4(), id: Uuid::new_v4() };
+    let folder = folders::table::builder()
+        .key(folder_key)
+        .name("inbox".to_owned())
+        .insert(&mut connection)
+        .expect("insert the folder");
+    let note = notes::table::builder()
+        .id(Uuid::new_v4())
+        .folder_key(folder.key())
+        .shelf_namespace_id(Some(folder_key.namespace_id))
+        .shelf_name(Some("inbox".to_owned()))
+        .columns(Some("a, b".to_owned()))
+        .insert(&mut connection)
+        .expect("insert the note");
+    assert_eq!(note.folder_key(), Some(folder_key));
+    assert_eq!(note.columns().as_deref(), Some("a, b"));
 }
 "#;
 
