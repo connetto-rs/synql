@@ -104,6 +104,21 @@ pub enum Error {
         /// The name of the module both would generate.
         module_ident: String,
     },
+    #[error("Table `{table_name}` would generate `{name}` both as {first} and as {second}")]
+    /// A name the key of a table, or a foreign key of it onto a key, would
+    /// take while another item already takes it, as the key getter `key` of
+    /// a table holding a column named `key`, or the key struct `ParentKey`
+    /// of `parents` beside the model of a table named `parent_keys`.
+    KeyNameClash {
+        /// Name of the table generating the name.
+        table_name: String,
+        /// The name both items would take.
+        name: String,
+        /// The item already taking the name.
+        first: String,
+        /// The key item that would take it too.
+        second: String,
+    },
     #[error("A workspace written as a single crate has no sink crate")]
     /// A sink crate or a DAG sink crate prefix set together with
     /// [`SynQLBuilder::single_crate`](crate::structs::SynQLBuilder::single_crate),

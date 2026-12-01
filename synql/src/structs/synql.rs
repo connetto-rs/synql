@@ -10,6 +10,7 @@ use std::{
 use proc_macro2::TokenStream;
 
 mod builder;
+mod key_items;
 mod table_crates;
 mod write_crate_lib;
 mod write_crate_toml;
