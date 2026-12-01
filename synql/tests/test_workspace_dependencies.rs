@@ -223,3 +223,20 @@ fn an_unparsable_member_manifest_is_refused() {
     );
     assert!(matches!(result, Err(synql::Error::UnparsableMemberManifest { .. })), "{result:?}");
 }
+
+#[test]
+fn an_unreadable_member_manifest_is_refused() {
+    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE notes (id INT PRIMARY KEY);")
+        .expect("Unable to parse the schema");
+    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+    let workspace_path = temp_dir.path().join("synql_unreadable_member");
+    std::fs::create_dir_all(workspace_path.join("unreadable").join("Cargo.toml"))
+        .expect("Unable to create the directory in place of the manifest");
+    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+        .name("synql-unreadable-member")
+        .member(TomlDependency::new("unreadable").path("unreadable").expect("A valid path"))
+        .generate_workspace_toml()
+        .into();
+    let result = synql.generate();
+    assert!(matches!(result, Err(synql::Error::IO(_))), "{result:?}");
+}
