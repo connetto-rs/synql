@@ -13,7 +13,7 @@ impl ExternalCrate {
             .features(["diesel-postgres", "serde"])
             .types([ExternalType::geometry(), ExternalType::geography()])
             .unwrap()
-            .version("0.3.1")
+            .version("0.4.0")
             .unwrap()
             .into()
     }

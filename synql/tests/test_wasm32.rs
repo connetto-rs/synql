@@ -1,6 +1,6 @@
 //! The generated workspace builds for `wasm32-unknown-unknown`, which browser
-//! clients compile the models to, including its enum crates, whose diesel
-//! enables `postgres_backend`.
+//! clients compile the models to, including its enum crates and its PostGIS
+//! columns, whose diesel enables `postgres_backend` without linking libpq.
 
 use std::process::Command;
 
@@ -17,7 +17,9 @@ CREATE TABLE probes (
     opens_at TIME NOT NULL,
     received_at TIMESTAMPTZ,
     sent_on DATE,
-    delay INTERVAL
+    delay INTERVAL,
+    footprint GEOMETRY,
+    spot GEOGRAPHY(Point, 4326)
 );
 ";
 
