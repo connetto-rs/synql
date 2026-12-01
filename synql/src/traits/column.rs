@@ -250,6 +250,26 @@ pub trait ColumnSynLike: ColumnLike {
         workspace.external_postgres_type(&self.data_type(database).normalized_name(database))
     }
 
+    /// Returns the type ref corresponding to the postgres type of this column.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::ColumnTypeNotFound`] when the SQL type of the
+    /// column has no Rust type.
+    fn required_external_postgres_type<'workspace>(
+        &self,
+        workspace: &'workspace Workspace,
+        database: &Self::DB,
+    ) -> Result<ExternalTypeRef<'workspace>, crate::Error> {
+        self.external_postgres_type(workspace, database).ok_or_else(|| {
+            crate::Error::ColumnTypeNotFound {
+                table_name: self.table(database).table_name().to_string(),
+                column_name: self.column_name().to_string(),
+                sql_type: self.data_type(database).name(database).into_owned(),
+            }
+        })
+    }
+
     /// Returns whether the column type supports the `Copy` trait in Rust.
     ///
     /// # Arguments
@@ -474,13 +494,7 @@ pub trait ColumnSynLike: ColumnLike {
             return Ok(None);
         };
         let default_value = default_expression.to_string();
-        let Some(external_postgres_type) = self.external_postgres_type(workspace, database) else {
-            return Err(crate::Error::ColumnTypeNotFound {
-                table_name: self.table(database).table_name().to_string(),
-                column_name: self.column_name().to_string(),
-                sql_type: self.data_type(database).name(database).into_owned(),
-            });
-        };
+        let external_postgres_type = self.required_external_postgres_type(workspace, database)?;
 
         let rust_type = external_postgres_type.rust_type().to_token_stream().to_string();
         let casted_default_value = match default_value.as_str() {
@@ -621,14 +635,7 @@ pub trait ColumnSynLike: ColumnLike {
     ) -> Result<proc_macro2::TokenStream, crate::Error> {
         let table_ident = self.table(database).table_snake_ident();
         let column_ident = self.column_snake_ident();
-        let external_postgres_type =
-            self.external_postgres_type(workspace, database).ok_or_else(|| {
-                crate::Error::ColumnTypeNotFound {
-                    table_name: self.table(database).table_name().to_string(),
-                    column_name: self.column_name().to_string(),
-                    sql_type: self.data_type(database).name(database).into_owned(),
-                }
-            })?;
+        let external_postgres_type = self.required_external_postgres_type(workspace, database)?;
         let rust_type = external_postgres_type.rust_type();
 
         let context_less_validations =
@@ -682,14 +689,7 @@ pub trait ColumnSynLike: ColumnLike {
         workspace: &Workspace,
         database: &Self::DB,
     ) -> Result<syn::Type, crate::Error> {
-        let external_postgres_type =
-            self.external_postgres_type(workspace, database).ok_or_else(|| {
-                crate::Error::ColumnTypeNotFound {
-                    table_name: self.table(database).table_name().to_string(),
-                    column_name: self.column_name().to_string(),
-                    sql_type: self.data_type(database).name(database).into_owned(),
-                }
-            })?;
+        let external_postgres_type = self.required_external_postgres_type(workspace, database)?;
         let rust_type = external_postgres_type.rust_type();
         Ok(if self.is_nullable(database)? {
             syn::parse_quote!(Option<#rust_type>)
