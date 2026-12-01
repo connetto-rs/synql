@@ -85,5 +85,26 @@ fn test_dag_sink_generation() -> Result<(), Box<dyn std::error::Error>> {
         panic!("cargo check failed for generated workspace");
     }
 
+    // The sink crate documents its re-exports as links to the table crates
+    // instead of rendering each model page again.
+    let output = Command::new("cargo")
+        .args(["doc", "--no-deps", "--package", "sink_comments"])
+        .current_dir(&workspace_path)
+        .output()?;
+    if !output.status.success() {
+        eprintln!("cargo doc stderr: {}", String::from_utf8_lossy(&output.stderr));
+        panic!("cargo doc failed for the sink crate");
+    }
+    let sink_comments_doc = workspace_path.join("target/doc/sink_comments");
+    assert!(sink_comments_doc.join("index.html").exists(), "the sink crate should be documented");
+    assert!(
+        !sink_comments_doc.join("struct.Comment.html").exists(),
+        "the sink crate should not render the comments model again"
+    );
+    assert!(
+        !sink_comments_doc.join("comments").exists(),
+        "the sink crate should not render the comments table module again"
+    );
+
     Ok(())
 }

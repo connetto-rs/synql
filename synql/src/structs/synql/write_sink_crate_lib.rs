@@ -13,7 +13,9 @@ use crate::{
 
 impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
     /// Writes the `lib.rs` of a sink crate re-exporting the crates of
-    /// `tables`, followed by `items`.
+    /// `tables`, followed by `items`. The re-exports are `#[doc(no_inline)]`,
+    /// so rustdoc links to the table crates instead of rendering every model
+    /// again in the sink crate.
     pub(super) fn write_sink_crate_lib(
         workspace: &Workspace,
         sink_crate_path: &Path,
@@ -32,10 +34,15 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             let table_struct_ident = table.table_singular_camel_ident();
             let table_ident = table.table_ident();
             if re_exported_crates.insert(crate_ident.to_string()) {
-                re_exports.push(quote! { pub use #crate_ident; });
+                re_exports.push(quote! {
+                    #[doc(no_inline)]
+                    pub use #crate_ident;
+                });
             }
             re_exports.push(quote! {
+                #[doc(no_inline)]
                 pub use #crate_ident::#table_ident;
+                #[doc(no_inline)]
                 pub use #crate_ident::#table_struct_ident;
             });
         }
