@@ -99,6 +99,31 @@ fn claim_name(
     Ok(())
 }
 
+/// Returns the names of the dependencies `manifest` inherits from the
+/// workspace with `workspace = true`, in every dependency table cargo reads.
+fn inherited_dependencies(manifest: &toml::Table) -> impl Iterator<Item = &str> {
+    const SECTIONS: [&str; 5] = [
+        "dependencies",
+        "dev-dependencies",
+        "dev_dependencies",
+        "build-dependencies",
+        "build_dependencies",
+    ];
+    let targets = manifest
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|targets| targets.values().filter_map(toml::Value::as_table));
+    std::iter::once(manifest)
+        .chain(targets)
+        .flat_map(|table| SECTIONS.into_iter().filter_map(|section| table.get(section)?.as_table()))
+        .flatten()
+        .filter(|(_, dependency)| {
+            dependency.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+        })
+        .map(|(name, _)| name.as_str())
+}
+
 /// Struct representing a SQL workspace.
 pub struct SynQL<'db, DB: SynQLDatabaseLike> {
     /// The underlying database which will be used to generate the workspace.
@@ -286,13 +311,44 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         Ok(joinable_tables)
     }
 
-    /// Writes the workspace TOML. `member_dependencies` holds the names of the
-    /// workspace dependencies the generated crates declare, and a crate SynQL
-    /// ships is declared only when it is among them.
+    /// Returns the names of the workspace dependencies the members inherit,
+    /// or `None` when the manifest of a member does not exist yet.
     ///
     /// # Errors
     ///
-    /// Returns an error if writing to the file fails or if the tables cannot be
+    /// Returns an error if a member has no path, or if the manifest of a
+    /// member cannot be read or does not parse.
+    fn member_inherited_dependencies(&self) -> Result<Option<HashSet<String>>, crate::Error> {
+        let mut inherited = HashSet::new();
+        for member in &self.members {
+            let Some(path) = member.get_path() else {
+                return Err(crate::Error::WorkspaceMemberWithoutPath(member.name().to_owned()));
+            };
+            let manifest_path = self.path.join(path).join("Cargo.toml");
+            let manifest = match std::fs::read_to_string(&manifest_path) {
+                Ok(manifest) => manifest,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            let manifest: toml::Table = toml::from_str(&manifest).map_err(|source| {
+                crate::Error::UnparsableMemberManifest { path: manifest_path, source }
+            })?;
+            inherited.extend(inherited_dependencies(&manifest).map(str::to_owned));
+        }
+        Ok(Some(inherited))
+    }
+
+    /// Writes the workspace TOML. `member_dependencies` holds the names of the
+    /// workspace dependencies the generated crates declare. A member or an
+    /// external crate is declared only when a generated crate or a member
+    /// inherits it, and while the manifest of a member does not exist yet
+    /// every member and every crate registered with
+    /// [`external_crate`](SynQLBuilder::external_crate) is declared too.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if writing to the file fails, if the manifest of a
+    /// member cannot be read or does not parse, or if the tables cannot be
     /// resolved in the database.
     #[allow(clippy::too_many_lines)]
     fn write_toml(
@@ -301,6 +357,15 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         member_dependencies: &HashSet<String>,
     ) -> Result<(), crate::Error> {
         use std::io::Write;
+
+        let member_inherited_dependencies = self.member_inherited_dependencies()?;
+        let is_inherited = |name: &str| {
+            member_dependencies.contains(name)
+                || member_inherited_dependencies
+                    .as_ref()
+                    .is_some_and(|inherited| inherited.contains(name))
+        };
+        let unknown_member_dependencies = member_inherited_dependencies.is_none();
 
         let toml_path = self.path.join("Cargo.toml");
         let mut buffer = std::fs::File::create(toml_path)?;
@@ -393,7 +458,9 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         writeln!(buffer, "[workspace.dependencies]")?;
 
         for member in &self.members {
-            writeln!(buffer, "{member}")?;
+            if unknown_member_dependencies || is_inherited(member.name()) {
+                writeln!(buffer, "{member}")?;
+            }
         }
 
         // Write internal crate dependencies
@@ -415,15 +482,13 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
             writeln!(buffer, "{dependency}")?;
         }
 
-        // A crate SynQL ships is declared only when a generated crate depends
-        // on it. A registered crate stays declared for the hand-written
-        // members, whose manifests SynQL does not see.
         let declared_crates = workspace
             .external_crates()
             .filter(|external_crate| {
                 external_crate.is_dependency()
-                    && (member_dependencies.contains(external_crate.name())
-                        || self.external_crates.contains(external_crate))
+                    && (is_inherited(external_crate.name())
+                        || unknown_member_dependencies
+                            && self.external_crates.contains(external_crate))
             })
             .collect::<Vec<_>>();
         for external_crate in &declared_crates {
@@ -436,11 +501,13 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         }
         writeln!(buffer)?;
 
-        // A published crate followed on git is patched for its crates.io
-        // dependents too, so the workspace builds a single copy of it. The
-        // caller's entries follow, replacing a derived entry they name.
-        let mut patches = declared_crates
-            .iter()
+        // Registered crates stay patched for their crates.io dependents.
+        let mut patches = workspace
+            .external_crates()
+            .filter(|external_crate| {
+                declared_crates.contains(external_crate)
+                    || self.external_crates.contains(external_crate)
+            })
             .filter_map(|external_crate| {
                 let dependency: &TomlDependency = external_crate.as_ref();
                 dependency.crates_io_patch()
