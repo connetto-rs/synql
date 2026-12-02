@@ -214,6 +214,26 @@ CREATE TABLE mirrors (
     CHECK (((copy_low, low)) = (low, copy_low)),
     CHECK ((label, low) <> ('none', 0))
 );
+CREATE TABLE consents (
+    id INT PRIMARY KEY,
+    allowance_percent INT CHECK (allowance_percent BETWEEN 0 AND 100),
+    ratio DOUBLE PRECISION NOT NULL CHECK (ratio NOT BETWEEN 0.25 AND 0.75),
+    rating INT NOT NULL CHECK ((rating BETWEEN 1 AND 5) = true),
+    amount INT NOT NULL,
+    low INT,
+    high INT,
+    CHECK (amount BETWEEN low AND high)
+);
+CREATE TABLE spans (
+    id INT PRIMARY KEY,
+    amount INT NOT NULL,
+    low INT,
+    high INT,
+    gap_low INT,
+    gap_high INT,
+    CHECK (amount = 0 OR amount BETWEEN low AND high),
+    CHECK (amount = 0 OR amount NOT BETWEEN gap_low AND gap_high)
+);
 ";
 
 const CHECKS_MANIFEST: &str = r#"[package]
@@ -306,6 +326,8 @@ synql-check-translation-namespaces.workspace = true
 synql-check-translation-principals.workspace = true
 synql-check-translation-teams.workspace = true
 synql-check-translation-mirrors.workspace = true
+synql-check-translation-consents.workspace = true
+synql-check-translation-spans.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 "#;
@@ -825,6 +847,87 @@ fn row_comparisons_follow_postgresql_row_semantics() {
     assert!(mirror(1, 2, 1, Some(2), "none").is_ok());
     assert!(mirror(0, 2, 0, Some(2), "nones").is_ok());
     assert!(is_check_violation(mirror(0, 2, 0, Some(2), "none")));
+}
+
+#[test]
+fn between_includes_both_bounds_and_not_between_excludes_them() {
+    use synql_check_translation_consents::consents;
+    type Consents = <consents::table as TableExt>::NewValues;
+    let allowance = |percent: i32| {
+        <Consents as ValidateColumn<consents::allowance_percent>>::validate_column(&percent)
+    };
+    assert!(allowance(0).is_ok());
+    assert!(allowance(100).is_ok());
+    assert!(matches!(
+        allowance(-1),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeGreaterThanScalar(..))
+    ));
+    assert!(matches!(
+        allowance(101),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeSmallerThanScalar(..))
+    ));
+
+    let ratio = |ratio: f64| <Consents as ValidateColumn<consents::ratio>>::validate_column(&ratio);
+    assert!(ratio(0.2).is_ok());
+    assert!(ratio(0.8).is_ok());
+    assert!(is_check_violation(ratio(0.25)));
+    assert!(is_check_violation(ratio(0.5)));
+    assert!(is_check_violation(ratio(0.75)));
+
+    let rating = |rating: i32| <Consents as ValidateColumn<consents::rating>>::validate_column(&rating);
+    assert!(rating(1).is_ok());
+    assert!(rating(5).is_ok());
+    assert!(is_check_violation(rating(0)));
+    assert!(is_check_violation(rating(6)));
+
+    let validate = |allowance_percent: Option<i32>, amount: i32, low: Option<i32>, high: Option<i32>| {
+        let mut values = consents::table::empty_new_values();
+        SetColumn::<consents::allowance_percent>::set_column(&mut values, allowance_percent);
+        SetColumn::<consents::ratio>::set_column(&mut values, 0.0);
+        SetColumn::<consents::rating>::set_column(&mut values, 1);
+        SetColumn::<consents::amount>::set_column(&mut values, amount);
+        SetColumn::<consents::low>::set_column(&mut values, low);
+        SetColumn::<consents::high>::set_column(&mut values, high);
+        ValidateRecord::<consents::table>::validate_record(&values)
+    };
+    assert!(validate(None, 5, Some(5), Some(5)).is_ok());
+    assert!(validate(Some(50), 5, None, None).is_ok());
+    assert!(validate(None, 5, None, Some(10)).is_ok());
+    assert!(matches!(
+        validate(None, 5, Some(6), None),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeGreaterThan(..))
+    ));
+    assert!(matches!(
+        validate(None, 5, None, Some(4)),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeSmallerThan(..))
+    ));
+}
+
+#[test]
+fn nested_between_follows_three_valued_logic() {
+    use synql_check_translation_spans::spans;
+    let validate = |amount: i32,
+                    low: Option<i32>,
+                    high: Option<i32>,
+                    gap_low: Option<i32>,
+                    gap_high: Option<i32>| {
+        let mut values = spans::table::empty_new_values();
+        SetColumn::<spans::amount>::set_column(&mut values, amount);
+        SetColumn::<spans::low>::set_column(&mut values, low);
+        SetColumn::<spans::high>::set_column(&mut values, high);
+        SetColumn::<spans::gap_low>::set_column(&mut values, gap_low);
+        SetColumn::<spans::gap_high>::set_column(&mut values, gap_high);
+        ValidateRecord::<spans::table>::validate_record(&values)
+    };
+    assert!(validate(0, Some(6), Some(10), Some(-1), Some(1)).is_ok());
+    assert!(validate(5, Some(1), Some(10), None, None).is_ok());
+    assert!(validate(5, None, Some(10), None, None).is_ok());
+    assert!(is_check_violation(validate(5, None, Some(3), None, None)));
+    assert!(is_check_violation(validate(5, Some(6), Some(10), None, None)));
+    assert!(validate(5, None, None, Some(6), Some(10)).is_ok());
+    assert!(validate(5, None, None, None, Some(4)).is_ok());
+    assert!(validate(5, None, None, None, Some(10)).is_ok());
+    assert!(is_check_violation(validate(5, None, None, Some(5), Some(5))));
 }
 "#;
 
