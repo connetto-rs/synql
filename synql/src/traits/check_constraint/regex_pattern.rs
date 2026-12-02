@@ -13,7 +13,7 @@ const MAXIMAL_BOUND: u32 = 255;
 /// PostgreSQL classifies characters by the locale of the database, and the
 /// translation follows its builtin `C.UTF-8` locale, whose character classes
 /// are the POSIX compatible ones of Unicode Technical Standard #18 and whose
-/// case counterparts are the Unicode case mappings.
+/// case counterparts are the Unicode simple case mappings.
 pub(super) struct RegexPattern(String);
 
 impl RegexPattern {
@@ -386,36 +386,52 @@ fn is_alphanumeric(character: char) -> bool {
     character.is_alphabetic() || character.is_ascii_digit()
 }
 
-/// Returns the lowercase form of `character` when it is a single character.
+/// Returns the Unicode simple lowercase mapping of `character`, which the
+/// builtin locale of PostgreSQL applies.
+///
+/// Every character but `İ` lowercases to a single character, and the simple
+/// lowercase of `İ` is `i`.
 fn lowercase(character: char) -> char {
     let mut lowercase = character.to_lowercase();
     match (lowercase.next(), lowercase.next()) {
         (Some(lowercase), None) => lowercase,
-        _ => character,
+        _ => 'i',
     }
 }
 
-/// Returns the uppercase form of `character` when it is a single character.
+/// Returns the Unicode simple uppercase mapping of `character`, which the
+/// builtin locale of PostgreSQL applies.
+///
+/// A character uppercasing to several characters has no simple uppercase,
+/// except the Greek lowercase letters with a subscript iota, whose simple
+/// uppercase is their titlecase form.
 fn uppercase(character: char) -> char {
     let mut uppercase = character.to_uppercase();
-    match (uppercase.next(), uppercase.next()) {
-        (Some(uppercase), None) => uppercase,
-        _ => character,
+    if let (Some(uppercase), None) = (uppercase.next(), uppercase.next()) {
+        return uppercase;
     }
+    let offset = match character {
+        '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => 8,
+        '\u{1fb3}' | '\u{1fc3}' | '\u{1ff3}' => 9,
+        _ => 0,
+    };
+    char::from_u32(u32::from(character) + offset).unwrap_or(character)
 }
 
 /// Returns the class of the shorthand escape `\d`, `\s` or `\w`, or the
 /// complement of that class for `\D`, `\S` or `\W`.
 fn shorthand_class(escape: char) -> Option<ClassUnicode> {
-    let mut class = posix_class(match escape.to_ascii_lowercase() {
+    let name = match escape.to_ascii_lowercase() {
         'd' => "digit",
         's' => "space",
         _ => "word",
-    })?;
-    if escape.is_ascii_uppercase() {
-        class.negate();
-    }
-    Some(class)
+    };
+    posix_class(name).map(|mut class| {
+        if escape.is_ascii_uppercase() {
+            class.negate();
+        }
+        class
+    })
 }
 
 /// Returns the characters of the PostgreSQL character class `name`.
@@ -427,9 +443,9 @@ fn posix_class(name: &str) -> Option<ClassUnicode> {
         "blank" => r"[\t ]",
         "cntrl" => r"[\x00-\x1F\x7F-\x9F]",
         "digit" => r"[0-9]",
-        "graph" => r"[^\p{White_Space}\p{Cc}\p{Cs}\p{Cn}]",
+        "graph" => r"[^\p{White_Space}\p{Cc}\p{Cn}]",
         "lower" => r"\p{Lowercase}",
-        "print" => r"[\p{Zs}[^\p{White_Space}\p{Cc}\p{Cs}\p{Cn}]]",
+        "print" => r"[\p{Zs}[^\p{White_Space}\p{Cc}\p{Cn}]]",
         "punct" => r"[\p{P}\p{S}--\p{Alphabetic}]",
         "space" => r"\p{White_Space}",
         "upper" => r"\p{Uppercase}",
@@ -437,8 +453,7 @@ fn posix_class(name: &str) -> Option<ClassUnicode> {
         "xdigit" => r"[0-9A-Fa-f]",
         _ => return None,
     };
-    match regex_syntax::parse(syntax).ok()?.into_kind() {
-        HirKind::Class(Class::Unicode(class)) => Some(class),
-        _ => None,
-    }
+    let hir = regex_syntax::parse(syntax).ok()?;
+    let HirKind::Class(Class::Unicode(class)) = hir.into_kind() else { return None };
+    Some(class)
 }

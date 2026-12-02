@@ -238,6 +238,37 @@ fn regex_needs_a_literal_pattern() {
 }
 
 #[test]
+fn regex_needs_text_of_a_rust_string() {
+    let db = ParserDB::parse::<PostgreSqlDialect>(
+        "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK (name ~ 'a'));",
+    )
+    .expect("Unable to parse the schema");
+    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+    let texts = ExternalCrate::new("texts")
+        .expect("A valid crate name")
+        .types([ExternalType::new(
+            syn::parse_quote!(::diesel::sql_types::Text),
+            syn::parse_quote!(::texts::Text),
+        )
+        .postgres_types(["text"])
+        .expect("A valid PostgreSQL type")
+        .into()])
+        .expect("Valid types")
+        .into();
+    let synql: SynQL<ParserDB> =
+        SynQL::new(&db, temp_dir.path()).name("untranslatable").external_crate(texts).into();
+    let error = synql.generate().expect_err("The text is not a Rust string");
+    assert!(
+        matches!(
+            &error,
+            Error::UnsupportedCheckConstraint { reason: UnsupportedCheck::Operator(operator), .. }
+                if operator == "~"
+        ),
+        "Unexpected error: {error:?}"
+    );
+}
+
+#[test]
 fn regex_patterns_rust_cannot_match_as_postgresql_does_are_unsupported() {
     for pattern in [
         // Back references, lookaround and word constraints.
@@ -263,6 +294,10 @@ fn regex_patterns_rust_cannot_match_as_postgresql_does_are_unsupported() {
         r"[b-a]",
         r"[a-c-e]",
         r"[a-\d]",
+        r"[a-[:alpha:]]",
+        r"[\d-z]",
+        r"{2}a",
+        r"\u12",
         r"[[:nope:]]",
         r"a{2,1}",
         r"a{256}",
