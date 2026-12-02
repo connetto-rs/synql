@@ -55,7 +55,7 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
 
         let checks = sub_expressions::sub_expressions(self.expression(database))
             .into_iter()
-            .map(|sub_expression| translator.parse(sub_expression))
+            .map(|sub_expression| translator.parse(&sub_expression))
             .collect::<Result<Vec<Check>, _>>()?;
 
         let relevant_optional_columns = self

@@ -482,6 +482,16 @@ where
                 return Ok(negated.tokens);
             }
         }
+        // `NOT BETWEEN` is FALSE when the value is neither below the lower
+        // bound nor above the upper bound.
+        if let Expr::Between { expr: value, negated: true, low, high } = strip_nesting(expr)
+            && let (Some(not_below), Some(not_above)) = (
+                self.negated_comparison(value, &BinaryOperator::Lt, low)?,
+                self.negated_comparison(value, &BinaryOperator::Gt, high)?,
+            )
+        {
+            return Ok(quote! { #not_below && #not_above });
+        }
         if let Expr::BinaryOp { left, op, right } = strip_nesting(expr) {
             if let Some((inner, holds_when_true)) = boolean_literal_comparison(left, op, right) {
                 let inner_operand = self.operand(inner, None)?;
@@ -1014,6 +1024,7 @@ where
     }
 
     /// Translates the expression into the Rust value it evaluates to.
+    #[expect(clippy::too_many_lines, reason = "one arm per translated kind of SQL expression")]
     fn operand(
         &self,
         expr: &Expr,
@@ -1090,6 +1101,9 @@ where
             Expr::UnaryOp { op: UnaryOperator::Not, expr: negated } => self.negation(negated),
             Expr::In { expr: needle, target: InTarget::List(list), negated, global: false } => {
                 self.in_list(needle, list, *negated)
+            }
+            Expr::Between { expr: value, negated, low, high } => {
+                self.between(value, low, high, *negated)
             }
             Expr::BinaryOp { left, op, right } => {
                 if let Some((left_row, right_row)) = row_operands(left, right) {
@@ -1235,6 +1249,27 @@ where
             &junction,
             || self.unsupported(UnsupportedCheck::Expression(format!("{needle} IN ()"))),
         )
+    }
+
+    /// Translates `BETWEEN` as the AND of the value being at least the lower
+    /// bound and at most the upper bound, and `NOT BETWEEN` as the OR of the
+    /// value being below the lower bound or above the upper bound, as
+    /// PostgreSQL defines them.
+    fn between(
+        &self,
+        value: &Expr,
+        low: &Expr,
+        high: &Expr,
+        negated: bool,
+    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let (low_operator, high_operator, junction) = if negated {
+            (quote! { < }, quote! { > }, BinaryOperator::Or)
+        } else {
+            (quote! { >= }, quote! { <= }, BinaryOperator::And)
+        };
+        let low = self.comparison(value, &low_operator, low)?;
+        let high = self.comparison(value, &high_operator, high)?;
+        self.logical(&junction, low, high)
     }
 
     /// Translates SQL's `now()` compared with a timestamp.
