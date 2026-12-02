@@ -337,7 +337,8 @@ where
     /// Returns the sorted unique external crates required by this table,
     /// including those required by its columns, by the ancestor columns it
     /// writes a [discriminator](Self::ancestral_discriminators) into, and by
-    /// its check constraints.
+    /// its check constraints, the `regex` crate among them when one matches a
+    /// regular expression.
     ///
     /// # Errors
     ///
@@ -362,6 +363,13 @@ where
                 if let Some(external_crate) = function.external_function_ref(workspace) {
                     crates.push(external_crate.external_crate());
                 }
+            }
+            if check_constraint.matches_regex(database)
+                && let Some(regex) = workspace
+                    .external_crates()
+                    .find(|external_crate| external_crate.name() == "regex")
+            {
+                crates.push(regex);
             }
         }
         crates.sort_unstable();

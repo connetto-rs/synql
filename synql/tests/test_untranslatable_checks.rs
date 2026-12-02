@@ -228,6 +228,63 @@ fn like_needs_text_and_a_literal_pattern_with_the_default_escape() {
 }
 
 #[test]
+fn regex_needs_a_literal_pattern() {
+    assert!(matches!(
+        unsupported_reason(
+            "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, other TEXT, CHECK (name ~ other));"
+        ),
+        UnsupportedCheck::Expression(pattern) if pattern == "other"
+    ));
+}
+
+#[test]
+fn regex_patterns_rust_cannot_match_as_postgresql_does_are_unsupported() {
+    for pattern in [
+        // Back references, lookaround and word constraints.
+        r"(a)\1",
+        r"a(?=b)",
+        r"a(?<!b)",
+        r"\ya",
+        r"[[:<:]]a",
+        // Collating elements and equivalence classes.
+        r"[[.a.]]",
+        r"[[=a=]]",
+        // Embedded options changing newline handling or syntax.
+        r"(?n)^a",
+        r"(?x)a b",
+        // Patterns PostgreSQL itself refuses.
+        r"a**",
+        r"*a",
+        r"a|*b",
+        r"^*",
+        r"(a",
+        r"a)",
+        r"[a",
+        r"[b-a]",
+        r"[a-c-e]",
+        r"[a-\d]",
+        r"[[:nope:]]",
+        r"a{2,1}",
+        r"a{256}",
+        r"a{2",
+        r"a\",
+        r"\q",
+        r"\x110000",
+        // A pattern whose compiled program exceeds the size the regex crate
+        // allows.
+        r"(\w{255}){255}",
+    ] {
+        let reason = unsupported_reason(&format!(
+            "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK (name ~ '{pattern}'));"
+        ));
+        assert!(
+            matches!(&reason, UnsupportedCheck::Expression(expression) if *expression == format!("'{pattern}'")),
+            "Unexpected reason for `{pattern}`: {reason:?}"
+        );
+    }
+}
+
+#[test]
 fn validation_functions_need_plain_mapped_calls() {
     assert!(matches!(
         unsupported_reason(

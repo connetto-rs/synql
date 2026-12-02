@@ -197,6 +197,21 @@ CREATE TABLE namespaces (
 }
 
 #[test]
+fn regex_matches_in_column_and_record_checks() {
+    assert_clippy_accepts(
+        "
+CREATE TABLE entries (
+    id INT PRIMARY KEY,
+    table_name TEXT NOT NULL CHECK ((table_name ~ '^[a-z_][a-z0-9_]*$') AND length(table_name) <= 63),
+    wake_url TEXT CHECK (wake_url ~* '^https://[^[:space:]/?#]+'),
+    label TEXT CHECK (NOT (lower(label) !~ '^x')),
+    trusted BOOLEAN NOT NULL,
+    CHECK (wake_url ~ '\\.org$' OR label !~* 'y' OR trusted)
+);",
+    );
+}
+
+#[test]
 fn row_comparisons_compare_member_by_member() {
     assert_clippy_accepts(
         "

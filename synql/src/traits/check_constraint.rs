@@ -3,12 +3,16 @@
 //! column representation, building on top of the
 //! [`CheckConstraintLike`] trait.
 
+use std::ops::ControlFlow;
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use sql_traits::traits::{CheckConstraintLike, DatabaseLike};
+use sqlparser::ast::{BinaryOperator, Expr, visit_expressions};
 
 mod interval;
 mod like_pattern;
+mod regex_pattern;
 mod sub_expressions;
 mod translate_expression;
 use translate_expression::{Check, TranslateExpression};
@@ -29,6 +33,11 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
     /// functions and `char::to_lowercase` on each character for `ILIKE`. The
     /// two agree except under collations with their own casing rules, such as
     /// the Turkish dotted and dotless i.
+    ///
+    /// Regular expressions classify characters as the builtin `C.UTF-8`
+    /// locale of PostgreSQL does, by the POSIX compatible classes of Unicode
+    /// Technical Standard #18, and `~*` matches each letter of the pattern
+    /// with its lowercase and uppercase forms.
     ///
     /// # Arguments
     ///
@@ -93,6 +102,28 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
                 }
             }
         })
+    }
+
+    /// Returns whether the check constraint matches a regular expression,
+    /// which the generated code does with the `regex` crate.
+    fn matches_regex(&self, database: &Self::DB) -> bool {
+        visit_expressions(self.expression(database), |expression| {
+            if matches!(
+                expression,
+                Expr::BinaryOp {
+                    op: BinaryOperator::PGRegexMatch
+                        | BinaryOperator::PGRegexIMatch
+                        | BinaryOperator::PGRegexNotMatch
+                        | BinaryOperator::PGRegexNotIMatch,
+                    ..
+                }
+            ) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
     }
 }
 

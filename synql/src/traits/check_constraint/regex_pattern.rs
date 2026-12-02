@@ -1,0 +1,444 @@
+//! Submodule translating a PostgreSQL advanced regular expression into the
+//! syntax of the `regex` crate.
+
+use regex_syntax::hir::{
+    Class, ClassUnicode, ClassUnicodeRange, Dot, Hir, HirKind, Look, Repetition,
+};
+
+const MAXIMAL_BOUND: u32 = 255;
+
+/// A PostgreSQL advanced regular expression written in the syntax of the
+/// `regex` crate, matching the same texts.
+///
+/// PostgreSQL classifies characters by the locale of the database, and the
+/// translation follows its builtin `C.UTF-8` locale, whose character classes
+/// are the POSIX compatible ones of Unicode Technical Standard #18 and whose
+/// case counterparts are the Unicode case mappings.
+pub(super) struct RegexPattern(String);
+
+impl RegexPattern {
+    /// Translates the pattern of `~`, or of `~*` when `case_insensitive`.
+    ///
+    /// Returns `None` when PostgreSQL refuses the pattern, when it uses back
+    /// references, lookaround, word constraints, collating elements or
+    /// options changing the syntax or newline handling, or when the `regex`
+    /// crate cannot compile the translation within its default limits.
+    pub(super) fn parse(pattern: &str, case_insensitive: bool) -> Option<Self> {
+        let hir = Parser { rest: pattern, case_insensitive }.pattern()?;
+        let syntax = hir.to_string();
+        regex::Regex::new(&syntax).ok()?;
+        Some(Self(syntax))
+    }
+
+    /// Returns the pattern in the syntax of the `regex` crate.
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An item of a bracket expression.
+enum BracketItem {
+    /// A character, which may start or end a range.
+    Character(char),
+    /// A character class.
+    Class(ClassUnicode),
+}
+
+/// Parser of a PostgreSQL advanced regular expression into the high-level
+/// intermediate representation of the `regex` crate.
+struct Parser<'pattern> {
+    /// The part of the pattern left to parse.
+    rest: &'pattern str,
+    /// Whether letters match their case counterparts.
+    case_insensitive: bool,
+}
+
+impl Parser<'_> {
+    /// Returns the next character without consuming it.
+    fn peek(&self) -> Option<char> {
+        self.rest.chars().next()
+    }
+
+    /// Consumes the next character.
+    fn next(&mut self) -> Option<char> {
+        let mut characters = self.rest.chars();
+        let next = characters.next()?;
+        self.rest = characters.as_str();
+        Some(next)
+    }
+
+    /// Consumes `prefix` when the rest of the pattern starts with it.
+    fn eat(&mut self, prefix: &str) -> bool {
+        if let Some(rest) = self.rest.strip_prefix(prefix) {
+            self.rest = rest;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Parses the whole pattern, with its director and embedded options.
+    fn pattern(mut self) -> Option<Hir> {
+        if self.eat("***=") {
+            return Some(self.literal_rest());
+        }
+        self.eat("***:");
+        if self.rest.strip_prefix("(?").is_some_and(|rest| rest.starts_with(char::is_alphabetic)) {
+            self.eat("(?");
+            let mut quoted = false;
+            loop {
+                match self.next()? {
+                    ')' => break,
+                    'c' => self.case_insensitive = false,
+                    'i' => self.case_insensitive = true,
+                    'q' => quoted = true,
+                    's' | 't' => {}
+                    _ => return None,
+                }
+            }
+            if quoted {
+                return Some(self.literal_rest());
+            }
+        }
+        let hir = self.alternation()?;
+        self.rest.is_empty().then_some(hir)
+    }
+
+    /// Parses the rest of the pattern as a literal text.
+    fn literal_rest(&mut self) -> Hir {
+        let mut characters = Vec::new();
+        while let Some(character) = self.next() {
+            characters.push(self.character(character));
+        }
+        Hir::concat(characters)
+    }
+
+    /// Parses branches separated by `|`, up to a `)` or the end.
+    fn alternation(&mut self) -> Option<Hir> {
+        let mut branches = vec![self.branch()?];
+        while self.eat("|") {
+            branches.push(self.branch()?);
+        }
+        Some(Hir::alternation(branches))
+    }
+
+    /// Parses a sequence of quantified atoms, up to a `|`, a `)` or the end.
+    fn branch(&mut self) -> Option<Hir> {
+        let mut pieces = Vec::new();
+        while self.peek().is_some_and(|next| next != '|' && next != ')') {
+            let (atom, quantifiable) = self.atom()?;
+            if !self.at_quantifier() {
+                pieces.push(atom);
+                continue;
+            }
+            if !quantifiable {
+                return None;
+            }
+            let (min, max) = self.quantifier()?;
+            let greedy = !self.eat("?");
+            if self.at_quantifier() {
+                return None;
+            }
+            pieces.push(Hir::repetition(Repetition { min, max, greedy, sub: Box::new(atom) }));
+        }
+        Some(Hir::concat(pieces))
+    }
+
+    /// Returns whether a quantifier follows.
+    fn at_quantifier(&self) -> bool {
+        let mut characters = self.rest.chars();
+        match characters.next() {
+            Some('*' | '+' | '?') => true,
+            Some('{') => characters.next().is_some_and(|next| next.is_ascii_digit()),
+            _ => false,
+        }
+    }
+
+    /// Parses a quantifier into its least and greatest number of repetitions.
+    fn quantifier(&mut self) -> Option<(u32, Option<u32>)> {
+        match self.next()? {
+            '*' => Some((0, None)),
+            '+' => Some((1, None)),
+            '?' => Some((0, Some(1))),
+            _ => {
+                let min = self.bound()?;
+                let max = if self.eat(",") {
+                    if self.peek().is_some_and(|next| next.is_ascii_digit()) {
+                        Some(self.bound()?)
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(min)
+                };
+                (self.eat("}") && max.is_none_or(|max| min <= max)).then_some((min, max))
+            }
+        }
+    }
+
+    /// Parses the decimal number of a bound.
+    fn bound(&mut self) -> Option<u32> {
+        let length = self.rest.find(|next: char| !next.is_ascii_digit()).unwrap_or(self.rest.len());
+        let (digits, rest) = self.rest.split_at(length);
+        self.rest = rest;
+        digits.parse().ok().filter(|bound| *bound <= MAXIMAL_BOUND)
+    }
+
+    /// Parses an atom, and whether a quantifier may follow it.
+    fn atom(&mut self) -> Option<(Hir, bool)> {
+        match self.next()? {
+            '(' => {
+                if !self.eat("?:") && self.peek() == Some('?') {
+                    return None;
+                }
+                let group = self.alternation()?;
+                self.eat(")").then_some((group, true))
+            }
+            '.' => Some((Hir::dot(Dot::AnyChar), true)),
+            '[' => Some((self.bracket()?, true)),
+            '^' => Some((Hir::look(Look::Start), false)),
+            '$' => Some((Hir::look(Look::End), false)),
+            '\\' => {
+                match self.peek()? {
+                    'A' => {
+                        self.next();
+                        Some((Hir::look(Look::Start), false))
+                    }
+                    'Z' => {
+                        self.next();
+                        Some((Hir::look(Look::End), false))
+                    }
+                    'd' | 's' | 'w' | 'D' | 'S' | 'W' => {
+                        let class = shorthand_class(self.next()?)?;
+                        Some((Hir::class(Class::Unicode(class)), true))
+                    }
+                    _ => {
+                        let character = self.escaped_character()?;
+                        Some((self.character(character), true))
+                    }
+                }
+            }
+            '*' | '+' | '?' => None,
+            '{' if self.peek().is_some_and(|next| next.is_ascii_digit()) => None,
+            character => Some((self.character(character), true)),
+        }
+    }
+
+    /// Returns the expression matching `character`, or its case counterparts
+    /// when case insensitive, as PostgreSQL replaces a letter outside a
+    /// bracket expression with its lowercase and uppercase forms.
+    fn character(&self, character: char) -> Hir {
+        if self.case_insensitive {
+            let lowercase = lowercase(character);
+            let uppercase = uppercase(character);
+            Hir::class(Class::Unicode(ClassUnicode::new([
+                ClassUnicodeRange::new(lowercase, lowercase),
+                ClassUnicodeRange::new(uppercase, uppercase),
+            ])))
+        } else {
+            Hir::literal(character.to_string().into_bytes())
+        }
+    }
+
+    /// Parses the character entry escape following a backslash, or the
+    /// character a backslash makes ordinary.
+    fn escaped_character(&mut self) -> Option<char> {
+        let escaped = self.next()?;
+        if !is_alphanumeric(escaped) {
+            return Some(escaped);
+        }
+        match escaped {
+            'a' => Some('\u{7}'),
+            'b' => Some('\u{8}'),
+            'B' => Some('\\'),
+            'e' => Some('\u{1b}'),
+            'f' => Some('\u{c}'),
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
+            'v' => Some('\u{b}'),
+            'c' => char::from_u32(u32::from(self.next()?) & 0x1f),
+            'u' => self.code_point(16, 4, 4),
+            'U' => self.code_point(16, 8, 8),
+            'x' => self.code_point(16, 1, 255),
+            '0' => self.code_point(8, 0, 2),
+            _ => None,
+        }
+    }
+
+    /// Parses between `min` and `max` digits in `radix` into the character
+    /// they number, which is the character zero when `min` allows no digit.
+    fn code_point(&mut self, radix: u32, min: usize, max: usize) -> Option<char> {
+        let length = self
+            .rest
+            .char_indices()
+            .take(max)
+            .find(|(_, next)| !next.is_digit(radix))
+            .map_or_else(|| self.rest.chars().take(max).count(), |(index, _)| index);
+        if length < min {
+            return None;
+        }
+        let (digits, rest) = self.rest.split_at(length);
+        self.rest = rest;
+        if digits.is_empty() {
+            return Some('\0');
+        }
+        char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+    }
+
+    /// Parses a bracket expression after its `[`.
+    fn bracket(&mut self) -> Option<Hir> {
+        let negated = self.eat("^");
+        let mut class = ClassUnicode::empty();
+        let mut first = true;
+        loop {
+            let item = match self.next()? {
+                ']' if !first => break,
+                '[' if self.eat(":") => BracketItem::Class(self.named_class()?),
+                '[' if matches!(self.peek(), Some('.' | '=')) => return None,
+                '\\' => self.bracket_escape()?,
+                character => BracketItem::Character(character),
+            };
+            first = false;
+            match item {
+                BracketItem::Class(named) if !self.at_range() => class.union(&named),
+                BracketItem::Character(start) if self.at_range() && start != '-' => {
+                    self.next();
+                    let end = match self.next()? {
+                        '[' if matches!(self.peek(), Some('.' | '=' | ':')) => return None,
+                        '\\' => {
+                            match self.bracket_escape()? {
+                                BracketItem::Character(end) => end,
+                                BracketItem::Class(_) => return None,
+                            }
+                        }
+                        end => end,
+                    };
+                    if end < start || self.at_range() {
+                        return None;
+                    }
+                    class.union(&self.range(start, end));
+                }
+                BracketItem::Character(character) if !self.at_range() => {
+                    class.union(&self.range(character, character));
+                }
+                _ => return None,
+            }
+        }
+        if negated {
+            class.negate();
+        }
+        Some(Hir::class(Class::Unicode(class)))
+    }
+
+    /// Returns whether a `-` follows that makes a range, being neither the
+    /// last character of the bracket expression nor the last of the pattern.
+    fn at_range(&self) -> bool {
+        let mut characters = self.rest.chars();
+        characters.next() == Some('-') && characters.next().is_some_and(|next| next != ']')
+    }
+
+    /// Parses an escape in a bracket expression after its backslash.
+    fn bracket_escape(&mut self) -> Option<BracketItem> {
+        if matches!(self.peek()?, 'd' | 's' | 'w' | 'D' | 'S' | 'W') {
+            Some(BracketItem::Class(shorthand_class(self.next()?)?))
+        } else {
+            Some(BracketItem::Character(self.escaped_character()?))
+        }
+    }
+
+    /// Parses the name of a character class after its `[:`, up to its `:]`.
+    ///
+    /// Case insensitive matching reads `lower` and `upper` as `alpha`, as
+    /// PostgreSQL does.
+    fn named_class(&mut self) -> Option<ClassUnicode> {
+        let end = self.rest.find(":]")?;
+        let name = &self.rest[..end];
+        self.rest = &self.rest[end + 2..];
+        if self.case_insensitive && matches!(name, "lower" | "upper") {
+            posix_class("alpha")
+        } else {
+            posix_class(name)
+        }
+    }
+
+    /// Returns the class of the characters from `start` to `end`, together
+    /// with their case counterparts when case insensitive.
+    fn range(&self, start: char, end: char) -> ClassUnicode {
+        let mut class = ClassUnicode::new([ClassUnicodeRange::new(start, end)]);
+        if self.case_insensitive {
+            class.union(&ClassUnicode::new((start..=end).flat_map(|character| {
+                let lowercase = lowercase(character);
+                let uppercase = uppercase(character);
+                [
+                    ClassUnicodeRange::new(lowercase, lowercase),
+                    ClassUnicodeRange::new(uppercase, uppercase),
+                ]
+            })));
+        }
+        class
+    }
+}
+
+/// Returns whether PostgreSQL reads a backslash before `character` as an
+/// escape rather than making the character ordinary.
+fn is_alphanumeric(character: char) -> bool {
+    character.is_alphabetic() || character.is_ascii_digit()
+}
+
+/// Returns the lowercase form of `character` when it is a single character.
+fn lowercase(character: char) -> char {
+    let mut lowercase = character.to_lowercase();
+    match (lowercase.next(), lowercase.next()) {
+        (Some(lowercase), None) => lowercase,
+        _ => character,
+    }
+}
+
+/// Returns the uppercase form of `character` when it is a single character.
+fn uppercase(character: char) -> char {
+    let mut uppercase = character.to_uppercase();
+    match (uppercase.next(), uppercase.next()) {
+        (Some(uppercase), None) => uppercase,
+        _ => character,
+    }
+}
+
+/// Returns the class of the shorthand escape `\d`, `\s` or `\w`, or the
+/// complement of that class for `\D`, `\S` or `\W`.
+fn shorthand_class(escape: char) -> Option<ClassUnicode> {
+    let mut class = posix_class(match escape.to_ascii_lowercase() {
+        'd' => "digit",
+        's' => "space",
+        _ => "word",
+    })?;
+    if escape.is_ascii_uppercase() {
+        class.negate();
+    }
+    Some(class)
+}
+
+/// Returns the characters of the PostgreSQL character class `name`.
+fn posix_class(name: &str) -> Option<ClassUnicode> {
+    let syntax = match name {
+        "alnum" => r"[\p{Alphabetic}0-9]",
+        "alpha" => r"\p{Alphabetic}",
+        "ascii" => r"[\x00-\x7F]",
+        "blank" => r"[\t ]",
+        "cntrl" => r"[\x00-\x1F\x7F-\x9F]",
+        "digit" => r"[0-9]",
+        "graph" => r"[^\p{White_Space}\p{Cc}\p{Cs}\p{Cn}]",
+        "lower" => r"\p{Lowercase}",
+        "print" => r"[\p{Zs}[^\p{White_Space}\p{Cc}\p{Cs}\p{Cn}]]",
+        "punct" => r"[\p{P}\p{S}--\p{Alphabetic}]",
+        "space" => r"\p{White_Space}",
+        "upper" => r"\p{Uppercase}",
+        "word" => r"[\p{Alphabetic}0-9_]",
+        "xdigit" => r"[0-9A-Fa-f]",
+        _ => return None,
+    };
+    match regex_syntax::parse(syntax).ok()?.into_kind() {
+        HirKind::Class(Class::Unicode(class)) => Some(class),
+        _ => None,
+    }
+}

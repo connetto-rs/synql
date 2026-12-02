@@ -1073,6 +1073,8 @@ dependencies = [
  "prettyplease",
  "proc-macro2",
  "quote",
+ "regex",
+ "regex-syntax",
  "serde",
  "sql-traits",
  "sql_relations",

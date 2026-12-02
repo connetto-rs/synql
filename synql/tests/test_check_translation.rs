@@ -234,6 +234,23 @@ CREATE TABLE spans (
     CHECK (amount = 0 OR amount BETWEEN low AND high),
     CHECK (amount = 0 OR amount NOT BETWEEN gap_low AND gap_high)
 );
+CREATE TABLE expressions (
+    id INT PRIMARY KEY,
+    table_name TEXT NOT NULL CHECK ((table_name ~ '^[a-z_][a-z0-9_]*$') AND length(table_name) <= 63),
+    wake_url TEXT CHECK ((wake_url ~ '^https://[^[:space:]/?#]+') AND length(wake_url) <= 2048),
+    shout TEXT NOT NULL CHECK (shout ~* '^x[a-c]+\\d{2,3}$'),
+    tame TEXT NOT NULL CHECK (tame !~ 'a.b') CHECK (tame !~* '^QU'),
+    code TEXT NOT NULL CHECK (code ~ '^(ab|c)?\\.\\u00e9{2}$|\\A\\(\\x41*?\\)\\Z'),
+    bracket TEXT NOT NULL CHECK (bracket ~ '^[]a\\-]\\s\\w+$'),
+    lowered TEXT CHECK (lower(lowered) ~ '^[a-z]*$'),
+    digitless TEXT NOT NULL CHECK (NOT (digitless ~ '\\d'))
+);
+CREATE TABLE annotations (
+    id INT PRIMARY KEY,
+    note TEXT,
+    trusted BOOLEAN NOT NULL,
+    CHECK (note ~ '^@' OR trusted)
+);
 ";
 
 const CHECKS_MANIFEST: &str = r#"[package]
@@ -328,6 +345,8 @@ synql-check-translation-teams.workspace = true
 synql-check-translation-mirrors.workspace = true
 synql-check-translation-consents.workspace = true
 synql-check-translation-spans.workspace = true
+synql-check-translation-expressions.workspace = true
+synql-check-translation-annotations.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 "#;
@@ -627,6 +646,106 @@ fn like_matches_postgresql_wildcards_and_casing() {
     assert!(spread("bab").is_ok());
     assert!(is_check_violation(spread("ba")));
     assert!(is_check_violation(spread("")));
+}
+
+#[test]
+fn regexes_match_as_postgresql_matches_them() {
+    use synql_check_translation_expressions::expressions;
+    type Expressions = <expressions::table as TableExt>::NewValues;
+    let table_name = |value: &str| {
+        <Expressions as ValidateColumn<expressions::table_name>>::validate_column(&value.to_owned())
+    };
+    let wake_url = |value: &str| {
+        <Expressions as ValidateColumn<expressions::wake_url>>::validate_column(&value.to_owned())
+    };
+    let shout = |value: &str| {
+        <Expressions as ValidateColumn<expressions::shout>>::validate_column(&value.to_owned())
+    };
+    let tame = |value: &str| {
+        <Expressions as ValidateColumn<expressions::tame>>::validate_column(&value.to_owned())
+    };
+    let code = |value: &str| {
+        <Expressions as ValidateColumn<expressions::code>>::validate_column(&value.to_owned())
+    };
+    let bracket = |value: &str| {
+        <Expressions as ValidateColumn<expressions::bracket>>::validate_column(&value.to_owned())
+    };
+    let lowered = |value: &str| {
+        <Expressions as ValidateColumn<expressions::lowered>>::validate_column(&value.to_owned())
+    };
+    let digitless = |value: &str| {
+        <Expressions as ValidateColumn<expressions::digitless>>::validate_column(&value.to_owned())
+    };
+
+    assert!(table_name("app_list_entries").is_ok());
+    assert!(table_name("_x9").is_ok());
+    assert!(table_name(&"a".repeat(63)).is_ok());
+    assert!(table_name(&"a".repeat(64)).is_err());
+    assert!(is_check_violation(table_name("9lives")));
+    assert!(is_check_violation(table_name("Apps")));
+    assert!(is_check_violation(table_name("apps-list")));
+    assert!(is_check_violation(table_name("")));
+    assert!(is_check_violation(table_name("apps\n")));
+
+    assert!(wake_url("https://example.org/wake?now").is_ok());
+    assert!(wake_url("https://é").is_ok());
+    assert!(is_check_violation(wake_url("http://example.org")));
+    assert!(is_check_violation(wake_url("https://")));
+    assert!(is_check_violation(wake_url("https:///path")));
+    assert!(is_check_violation(wake_url("https:// example.org")));
+    assert!(is_check_violation(wake_url("https://\u{2003}example.org")));
+    assert!(is_check_violation(wake_url(" https://example.org")));
+
+    assert!(shout("xab12").is_ok());
+    assert!(shout("XaBC123").is_ok());
+    assert!(is_check_violation(shout("xd12")));
+    assert!(is_check_violation(shout("xa1")));
+    assert!(is_check_violation(shout("xa1234")));
+
+    assert!(tame("ab").is_ok());
+    assert!(tame("aqu").is_ok());
+    assert!(is_check_violation(tame("xa\nb")));
+    assert!(is_check_violation(tame("aéb")));
+    assert!(is_check_violation(tame("qUiet")));
+
+    assert!(code("ab.éé").is_ok());
+    assert!(code(".éé").is_ok());
+    assert!(code("()").is_ok());
+    assert!(code("(AA)").is_ok());
+    assert!(is_check_violation(code("abc.éé")));
+    assert!(is_check_violation(code("ab.é")));
+    assert!(is_check_violation(code("abxéé")));
+    assert!(is_check_violation(code("(a)")));
+    assert!(is_check_violation(code("x(A)")));
+
+    assert!(bracket("] x").is_ok());
+    assert!(bracket("-\tü_1").is_ok());
+    assert!(bracket("a\u{3000}x").is_ok());
+    assert!(is_check_violation(bracket("\\ x")));
+    assert!(is_check_violation(bracket("b x")));
+    assert!(is_check_violation(bracket("a x-")));
+
+    assert!(lowered("ABC").is_ok());
+    assert!(is_check_violation(lowered("À")));
+
+    assert!(digitless("abc").is_ok());
+    assert!(is_check_violation(digitless("a1")));
+    assert!(digitless("a\u{663}").is_ok());
+}
+
+#[test]
+fn regexes_follow_three_valued_logic() {
+    use synql_check_translation_annotations::annotations;
+    let validate = |note: Option<&str>, trusted: bool| {
+        let mut values = annotations::table::empty_new_values();
+        SetColumn::<annotations::note>::set_column(&mut values, note.map(str::to_owned));
+        SetColumn::<annotations::trusted>::set_column(&mut values, trusted);
+        ValidateRecord::<annotations::table>::validate_record(&values)
+    };
+    assert!(validate(None, false).is_ok());
+    assert!(validate(Some("@tag"), false).is_ok());
+    assert!(validate(Some("tag"), true).is_ok());
+    assert!(is_check_violation(validate(Some("tag"), false)));
 }
 
 #[test]
