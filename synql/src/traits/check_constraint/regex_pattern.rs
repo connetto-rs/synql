@@ -224,20 +224,30 @@ impl Parser<'_> {
         }
     }
 
-    /// Returns the expression matching `character`, or its case counterparts
-    /// when case insensitive, as PostgreSQL replaces a letter outside a
-    /// bracket expression with its lowercase and uppercase forms.
+    /// Returns the expression matching `character`, or its case forms when
+    /// case insensitive.
     fn character(&self, character: char) -> Hir {
         if self.case_insensitive {
-            let lowercase = lowercase(character);
-            let uppercase = uppercase(character);
-            Hir::class(Class::Unicode(ClassUnicode::new([
-                ClassUnicodeRange::new(lowercase, lowercase),
-                ClassUnicodeRange::new(uppercase, uppercase),
-            ])))
+            Hir::class(Class::Unicode(self.case_forms(character)))
         } else {
             Hir::literal(character.to_string().into_bytes())
         }
+    }
+
+    /// Returns the class of `character`, or of its lowercase and uppercase
+    /// forms when case insensitive, as PostgreSQL matches a single letter
+    /// inside or outside a bracket expression, without a titlecase letter
+    /// itself.
+    fn case_forms(&self, character: char) -> ClassUnicode {
+        let (lowercase, uppercase) = if self.case_insensitive {
+            (lowercase(character), uppercase(character))
+        } else {
+            (character, character)
+        };
+        ClassUnicode::new([
+            ClassUnicodeRange::new(lowercase, lowercase),
+            ClassUnicodeRange::new(uppercase, uppercase),
+        ])
     }
 
     /// Parses the character entry escape following a backslash, or the
@@ -320,7 +330,7 @@ impl Parser<'_> {
                     class.union(&self.range(start, end));
                 }
                 BracketItem::Character(character) if !self.at_range() => {
-                    class.union(&self.range(character, character));
+                    class.union(&self.case_forms(character));
                 }
                 _ => return None,
             }
@@ -456,4 +466,17 @@ fn posix_class(name: &str) -> Option<ClassUnicode> {
     let hir = regex_syntax::parse(syntax).ok()?;
     let HirKind::Class(Class::Unicode(class)) = hir.into_kind() else { return None };
     Some(class)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RegexPattern;
+
+    #[test]
+    fn a_bracketed_titlecase_letter_matches_its_case_forms_alone() {
+        let pattern = RegexPattern::parse("^[ǅ]$", true).expect("PostgreSQL accepts the pattern");
+        let regex = regex::Regex::new(pattern.as_str()).expect("the translation compiles");
+        assert!(regex.is_match("ǆ") && regex.is_match("Ǆ"));
+        assert!(!regex.is_match("ǅ"));
+    }
 }

@@ -37,7 +37,11 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
     /// Regular expressions classify characters as the builtin `C.UTF-8`
     /// locale of PostgreSQL does, by the POSIX compatible classes of Unicode
     /// Technical Standard #18, and `~*` matches each letter of the pattern
-    /// with its lowercase and uppercase forms.
+    /// with its lowercase and uppercase forms. The classes follow the Unicode
+    /// tables of the `regex` crate and the case forms those of the Rust
+    /// standard library compiling synql, and they agree with PostgreSQL only
+    /// when those tables have the Unicode version of the server, Unicode 16
+    /// for PostgreSQL 18 and Unicode 15.1 for PostgreSQL 17.
     ///
     /// # Arguments
     ///
