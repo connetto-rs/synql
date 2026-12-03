@@ -254,7 +254,9 @@ CREATE TABLE syntaxes (
     classes TEXT NOT NULL CHECK (classes ~ '^[[:alnum:]][[:alpha:]][[:ascii:]][[:blank:]][[:cntrl:]][[:digit:]][[:graph:]][[:lower:]][[:print:]][[:punct:]][[:space:]][[:upper:]][[:word:]][[:xdigit:]]$'),
     cased TEXT NOT NULL CHECK (cased ~* '^[[:lower:]]+$'),
     folded TEXT NOT NULL CHECK (folded ~* '^(İ|ß|ᾳ|[ῳ]|ᾀ)$'),
-    ranged TEXT NOT NULL CHECK (ranged ~ '^[\\x01-\\t]{2,}$')
+    ranged TEXT NOT NULL CHECK (ranged ~ '^[\\x01-\\t]{2,}$'),
+    lettered TEXT NOT NULL CHECK (lettered ~ '^\\é\\%[--/]+[\\é]$'),
+    numbered TEXT NOT NULL CHECK (numbered ~ '^(a)\\101\\12\\0101\\400[\\101-\\103]$')
 );
 CREATE TABLE annotations (
     id INT PRIMARY KEY,
@@ -788,6 +790,12 @@ fn regex_syntax_reads_as_postgresql_reads_it() {
     let ranged = |value: &str| {
         <Syntaxes as ValidateColumn<syntaxes::ranged>>::validate_column(&value.to_owned())
     };
+    let lettered = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::lettered>>::validate_column(&value.to_owned())
+    };
+    let numbered = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::numbered>>::validate_column(&value.to_owned())
+    };
 
     assert!(quoted("xa.by").is_ok());
     assert!(is_check_violation(quoted("axb")));
@@ -826,6 +834,15 @@ fn regex_syntax_reads_as_postgresql_reads_it() {
     assert!(ranged("\u{5}\t\u{1}").is_ok());
     assert!(is_check_violation(ranged("\t")));
     assert!(is_check_violation(ranged("\t\n")));
+
+    assert!(lettered("é%-./é").is_ok());
+    assert!(is_check_violation(lettered("e%-é")));
+    assert!(is_check_violation(lettered("é%aé")));
+    assert!(is_check_violation(lettered("é%,é")));
+
+    assert!(numbered("aA\n\u{8}1 0B").is_ok());
+    assert!(is_check_violation(numbered("aA\n\u{8}1 0D")));
+    assert!(is_check_violation(numbered("aA\n\u{8}1\u{100}B")));
 }
 
 #[test]

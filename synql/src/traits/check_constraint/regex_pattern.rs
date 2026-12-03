@@ -24,7 +24,7 @@ impl RegexPattern {
     /// options changing the syntax or newline handling, or when the `regex`
     /// crate cannot compile the translation within its default limits.
     pub(super) fn parse(pattern: &str, case_insensitive: bool) -> Option<Self> {
-        let hir = Parser { rest: pattern, case_insensitive }.pattern()?;
+        let hir = Parser { rest: pattern, case_insensitive, groups: 0 }.pattern()?;
         let syntax = hir.to_string();
         regex::Regex::new(&syntax).ok()?;
         Some(Self(syntax))
@@ -51,6 +51,8 @@ struct Parser<'pattern> {
     rest: &'pattern str,
     /// Whether letters match their case counterparts.
     case_insensitive: bool,
+    /// The number of capturing groups opened so far.
+    groups: u32,
 }
 
 impl Parser<'_> {
@@ -188,8 +190,11 @@ impl Parser<'_> {
     fn atom(&mut self) -> Option<(Hir, bool)> {
         match self.next()? {
             '(' => {
-                if !self.eat("?:") && self.peek() == Some('?') {
-                    return None;
+                if !self.eat("?:") {
+                    if self.peek() == Some('?') {
+                        return None;
+                    }
+                    self.groups += 1;
                 }
                 let group = self.alternation()?;
                 self.eat(")").then_some((group, true))
@@ -251,10 +256,11 @@ impl Parser<'_> {
     }
 
     /// Parses the character entry escape following a backslash, or the
-    /// character a backslash makes ordinary.
+    /// character a backslash makes ordinary, which is any but an ASCII letter
+    /// or digit.
     fn escaped_character(&mut self) -> Option<char> {
         let escaped = self.next()?;
-        if !is_alphanumeric(escaped) {
+        if !escaped.is_ascii_alphanumeric() {
             return Some(escaped);
         }
         match escaped {
@@ -271,13 +277,13 @@ impl Parser<'_> {
             'u' => self.code_point(16, 4, 4),
             'U' => self.code_point(16, 8, 8),
             'x' => self.code_point(16, 1, 255),
-            '0' => self.code_point(8, 0, 2),
+            '0'..='9' => self.numbered_character(escaped),
             _ => None,
         }
     }
 
     /// Parses between `min` and `max` digits in `radix` into the character
-    /// they number, which is the character zero when `min` allows no digit.
+    /// they number.
     fn code_point(&mut self, radix: u32, min: usize, max: usize) -> Option<char> {
         let length = self
             .rest
@@ -290,10 +296,44 @@ impl Parser<'_> {
         }
         let (digits, rest) = self.rest.split_at(length);
         self.rest = rest;
-        if digits.is_empty() {
-            return Some('\0');
-        }
         char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+    }
+
+    /// Parses the escape of a number after its first `digit` into the
+    /// character it numbers, or returns `None` for a back reference.
+    ///
+    /// PostgreSQL reads a single digit other than `0` as a back reference,
+    /// and so a decimal number of up to 255 digits that numbers a group
+    /// opened before it. It reads any other number as up to three octal
+    /// digits, leaving the third when their value exceeds 255.
+    fn numbered_character(&mut self, digit: char) -> Option<char> {
+        if digit != '0' {
+            let length = self
+                .rest
+                .find(|next: char| !next.is_ascii_digit())
+                .unwrap_or(self.rest.len())
+                .min(254);
+            let number = self.rest.as_bytes()[..length]
+                .iter()
+                .fold(u32::from(digit) - u32::from('0'), |number, next| {
+                    number.wrapping_mul(10).wrapping_add(u32::from(next - b'0'))
+                });
+            if length == 0 || (1..=self.groups).contains(&number) {
+                return None;
+            }
+        }
+        let mut value = digit.to_digit(8)?;
+        let mut length = 0;
+        for next in self.rest.chars().take(2).map_while(|next| next.to_digit(8)) {
+            value = value * 8 + next;
+            length += 1;
+        }
+        if value > 0xff {
+            length -= 1;
+            value >>= 3;
+        }
+        self.rest = &self.rest[length..];
+        char::from_u32(value)
     }
 
     /// Parses a bracket expression after its `[`.
@@ -312,7 +352,7 @@ impl Parser<'_> {
             first = false;
             match item {
                 BracketItem::Class(named) if !self.at_range() => class.union(&named),
-                BracketItem::Character(start) if self.at_range() && start != '-' => {
+                BracketItem::Character(start) if self.at_range() => {
                     self.next();
                     let end = match self.next()? {
                         '[' if matches!(self.peek(), Some('.' | '=' | ':')) => return None,
@@ -388,12 +428,6 @@ impl Parser<'_> {
         }
         class
     }
-}
-
-/// Returns whether PostgreSQL reads a backslash before `character` as an
-/// escape rather than making the character ordinary.
-fn is_alphanumeric(character: char) -> bool {
-    character.is_alphabetic() || character.is_ascii_digit()
 }
 
 /// Returns the Unicode simple lowercase mapping of `character`, which the
