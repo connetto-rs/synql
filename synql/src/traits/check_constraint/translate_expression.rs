@@ -19,7 +19,10 @@ use sqlparser::ast::{
     FunctionArguments, Ident, InTarget, Interval, UnaryOperator, Value, ValueWithSpan,
 };
 
-use super::{interval::fixed_microseconds, like_pattern::LikePattern, regex_pattern::RegexPattern};
+use super::{
+    interval::fixed_microseconds, like_pattern::LikePattern, regex_pattern::RegexPattern,
+    similar_pattern,
+};
 use crate::{
     Error,
     structs::{ExternalTypeRef, Trait, UnsupportedCheck, Workspace},
@@ -1102,6 +1105,9 @@ where
                     | BinaryOperator::PGRegexNotIMatch),
                 right: pattern,
             } => self.regex_operand(text, op, pattern),
+            Expr::SimilarTo { negated, expr: text, pattern, escape_char } => {
+                self.similar_operand(text, pattern, escape_char.as_deref(), *negated)
+            }
             Expr::BinaryOp { left, op: op @ (BinaryOperator::And | BinaryOperator::Or), right } => {
                 let left = self.operand(left, None)?;
                 let right = self.operand(right, None)?;
@@ -1341,11 +1347,8 @@ where
         negated: bool,
         case_insensitive: bool,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        let text = self.operand(text, Some(self.workspace.string()))?;
-        if !text.ty.is_string() {
-            let operator = if case_insensitive { "ILIKE" } else { "LIKE" };
-            return Err(self.unsupported(UnsupportedCheck::Operator(operator.to_owned())));
-        }
+        let operator = if case_insensitive { "ILIKE" } else { "LIKE" };
+        let text = self.pattern_text(text, operator)?;
         let literal = self.pattern_literal(pattern)?;
         let like = LikePattern::parse(literal, case_insensitive)
             .ok_or_else(|| self.unsupported_pattern(pattern))?;
@@ -1379,26 +1382,79 @@ where
 
     /// Translates PostgreSQL's `~`, `~*`, `!~` or `!~*` against a literal
     /// pattern, NULL when the text is NULL.
-    ///
-    /// The generated code compiles the pattern with the `regex` crate once,
-    /// on its first match.
     fn regex_operand(
         &self,
         text: &Expr,
         op: &BinaryOperator,
         pattern: &Expr,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        let text = self.operand(text, Some(self.workspace.string()))?;
-        if !text.ty.is_string() {
-            return Err(self.unsupported(UnsupportedCheck::Operator(op.to_string())));
-        }
+        let text = self.pattern_text(text, &op.to_string())?;
         let case_insensitive =
             matches!(op, BinaryOperator::PGRegexIMatch | BinaryOperator::PGRegexNotIMatch);
         let regex = RegexPattern::parse(self.pattern_literal(pattern)?, case_insensitive)
             .ok_or_else(|| self.unsupported_pattern(pattern))?;
-        let negation =
-            matches!(op, BinaryOperator::PGRegexNotMatch | BinaryOperator::PGRegexNotIMatch)
-                .then(|| quote! { ! });
+        let negated =
+            matches!(op, BinaryOperator::PGRegexNotMatch | BinaryOperator::PGRegexNotIMatch);
+        Ok(self.regex_match(text, &regex, negated))
+    }
+
+    /// Translates `SIMILAR TO` against a literal pattern and escape, or `NOT
+    /// SIMILAR TO` when `negated`, NULL when the text is NULL.
+    ///
+    /// PostgreSQL matches the text with the regular expression
+    /// `similar_to_escape` makes of the pattern, whose escape character is a
+    /// backslash without an `ESCAPE` clause and none with an empty one.
+    fn similar_operand(
+        &self,
+        text: &Expr,
+        pattern: &Expr,
+        escape: Option<&Expr>,
+        negated: bool,
+    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let text = self.pattern_text(text, "SIMILAR TO")?;
+        let escape = match escape {
+            None => Some('\\'),
+            Some(escape_literal) => {
+                let mut characters = self.pattern_literal(escape_literal)?.chars();
+                match (characters.next(), characters.next()) {
+                    (None, _) => None,
+                    (Some(escape), None) => Some(escape),
+                    (Some(_), Some(_)) => return Err(self.unsupported_pattern(escape_literal)),
+                }
+            }
+        };
+        let regex = similar_pattern::regular_expression(self.pattern_literal(pattern)?, escape)
+            .and_then(|expression| RegexPattern::parse(&expression, false))
+            .ok_or_else(|| self.unsupported_pattern(pattern))?;
+        Ok(self.regex_match(text, &regex, negated))
+    }
+
+    /// Returns the text a pattern is matched against, refusing as an
+    /// unsupported `operator` a text that is not a Rust string.
+    fn pattern_text(
+        &self,
+        text: &Expr,
+        operator: &str,
+    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let text = self.operand(text, Some(self.workspace.string()))?;
+        if !text.ty.is_string() {
+            return Err(self.unsupported(UnsupportedCheck::Operator(operator.to_owned())));
+        }
+        Ok(text)
+    }
+
+    /// Returns whether `text` matches `regex`, or does not when `negated`,
+    /// NULL when the text is NULL.
+    ///
+    /// The generated code compiles the pattern with the `regex` crate once,
+    /// on its first match.
+    fn regex_match(
+        &self,
+        text: Operand<'workspace, 'db, DB>,
+        regex: &RegexPattern,
+        negated: bool,
+    ) -> Operand<'workspace, 'db, DB> {
+        let negation = negated.then(|| quote! { ! });
         let owned = !text.by_reference;
         let matches = if text.nullable {
             let receiver = text.receiver();
@@ -1409,7 +1465,7 @@ where
             quote! { #negation PATTERN.is_match(#haystack) }
         };
         let syntax = regex.as_str();
-        Ok(Operand {
+        Operand {
             tokens: quote! {{
                 static PATTERN: ::std::sync::LazyLock<::regex::Regex> =
                     ::std::sync::LazyLock::new(|| {
@@ -1424,11 +1480,11 @@ where
             borrowed: None,
             ty: self.workspace.bool(),
             columns: text.columns,
-        })
+        }
     }
 
-    /// Returns the text of the literal pattern of `LIKE`, `ILIKE` or a
-    /// regular expression match.
+    /// Returns the text of the literal pattern of `LIKE`, `ILIKE`, a regular
+    /// expression match or `SIMILAR TO`, or of the escape of `SIMILAR TO`.
     fn pattern_literal<'pattern>(&self, pattern: &'pattern Expr) -> Result<&'pattern str, Error> {
         match strip_nesting(pattern) {
             Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(literal), .. }) => {

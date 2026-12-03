@@ -13,6 +13,7 @@ use sqlparser::ast::{BinaryOperator, Expr, visit_expressions};
 mod interval;
 mod like_pattern;
 mod regex_pattern;
+mod similar_pattern;
 mod sub_expressions;
 mod translate_expression;
 use translate_expression::{Check, TranslateExpression};
@@ -109,7 +110,8 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
     }
 
     /// Returns whether the check constraint matches a regular expression,
-    /// which the generated code does with the `regex` crate.
+    /// with a regular expression operator or `SIMILAR TO`, which the
+    /// generated code does with the `regex` crate.
     fn matches_regex(&self, database: &Self::DB) -> bool {
         visit_expressions(self.expression(database), |expression| {
             if matches!(
@@ -120,7 +122,7 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
                         | BinaryOperator::PGRegexNotMatch
                         | BinaryOperator::PGRegexNotIMatch,
                     ..
-                }
+                } | Expr::SimilarTo { .. }
             ) {
                 ControlFlow::Break(())
             } else {
