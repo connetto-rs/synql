@@ -156,6 +156,8 @@ pub struct SynQL<'db, DB: SynQLDatabaseLike> {
     generate_workspace_toml: bool,
     /// Whether to also generate the rustfmt configuration file.
     generate_rustfmt: bool,
+    /// Whether every generated model derives diesel's `QueryableByName`.
+    generate_queryable_by_name: bool,
     /// Whether to also generate a crate which imports all the table crates.
     sink_crate_name: Option<String>,
     /// Prefix for sink crates generated for each table DAG.

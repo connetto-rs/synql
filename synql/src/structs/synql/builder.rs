@@ -47,6 +47,7 @@ pub struct SynQLBuilder<'db, DB: SynQLDatabaseLike> {
     repository: Option<String>,
     generate_workspace_toml: bool,
     generate_rustfmt: bool,
+    generate_queryable_by_name: bool,
     sink_crate_name: Option<String>,
     dag_sink_crate_prefix: Option<String>,
     external_crates: Vec<ExternalCrate>,
@@ -81,6 +82,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
             repository: None,
             generate_workspace_toml: false,
             generate_rustfmt: false,
+            generate_queryable_by_name: false,
             sink_crate_name: None,
             dag_sink_crate_prefix: None,
             external_crates: Vec::new(),
@@ -229,6 +231,22 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
     #[inline]
     pub fn generate_rustfmt(mut self) -> Self {
         self.generate_rustfmt = true;
+        self
+    }
+
+    /// Sets every generated model to derive diesel's `QueryableByName`, so
+    /// that `diesel::sql_query` loads its rows into the model.
+    ///
+    /// Each field reads the result column of its SQL column, as `SELECT *`
+    /// names it, with the SQL type of that column in the table of the model.
+    /// A column whose name diesel reserves, such as `columns`, reads under
+    /// its SQL name only with a diesel carrying diesel-rs/diesel#5386. Raw
+    /// SQL is for the queries the typed DSL of diesel cannot express, and it
+    /// binds each value with the SQL type of its column.
+    #[must_use]
+    #[inline]
+    pub fn generate_queryable_by_name(mut self) -> Self {
+        self.generate_queryable_by_name = true;
         self
     }
 
@@ -464,6 +482,7 @@ impl<'db, DB: SynQLDatabaseLike> From<SynQLBuilder<'db, DB>> for SynQL<'db, DB> 
             edition: builder.edition,
             generate_workspace_toml: builder.generate_workspace_toml,
             generate_rustfmt: builder.generate_rustfmt,
+            generate_queryable_by_name: builder.generate_queryable_by_name,
             sink_crate_name: builder.sink_crate_name,
             dag_sink_crate_prefix: builder.dag_sink_crate_prefix,
             external_crates: builder.external_crates,

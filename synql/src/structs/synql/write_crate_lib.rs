@@ -189,11 +189,16 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
                 ::diesel::Associations,
             })
         };
+        let derive_queryable_by_name = self.generate_queryable_by_name.then(|| {
+            quote! {
+                ::diesel::QueryableByName,
+            }
+        });
 
         Ok(quote! {
             #[derive(#(#core_derives),*)]
             #[derive(::serde::Serialize, ::serde::Deserialize)]
-            #[derive(::diesel::Queryable, ::diesel::Selectable, ::diesel::Identifiable, #derive_associations ::diesel_builders::prelude::TableModel)]
+            #[derive(::diesel::Queryable, #derive_queryable_by_name ::diesel::Selectable, ::diesel::Identifiable, #derive_associations ::diesel_builders::prelude::TableModel)]
             #struct_documentation
             #ancestor_decorator
             #error_decorator
