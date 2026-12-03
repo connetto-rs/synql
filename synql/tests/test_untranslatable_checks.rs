@@ -275,6 +275,9 @@ fn regex_patterns_rust_cannot_match_as_postgresql_does_are_unsupported() {
     for pattern in [
         // Back references, lookaround and word constraints.
         r"(a)\1",
+        r"\1a",
+        r"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)\12",
+        r"[\1]",
         r"a(?=b)",
         r"a(?<!b)",
         r"\ya",
@@ -306,6 +309,7 @@ fn regex_patterns_rust_cannot_match_as_postgresql_does_are_unsupported() {
         r"a{2",
         r"a\",
         r"\q",
+        r"\81",
         r"\x110000",
         // A pattern whose compiled program exceeds the size the regex crate
         // allows.
