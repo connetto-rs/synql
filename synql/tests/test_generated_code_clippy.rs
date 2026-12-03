@@ -205,8 +205,9 @@ CREATE TABLE entries (
     table_name TEXT NOT NULL CHECK ((table_name ~ '^[a-z_][a-z0-9_]*$') AND length(table_name) <= 63),
     wake_url TEXT CHECK (wake_url ~* '^https://[^[:space:]/?#]+'),
     label TEXT CHECK (NOT (lower(label) !~ '^x')),
+    sku TEXT CHECK (sku SIMILAR TO '[A-Z]{3}-%' AND sku NOT SIMILAR TO '%#_%' ESCAPE '#'),
     trusted BOOLEAN NOT NULL,
-    CHECK (wake_url ~ '\\.org$' OR label !~* 'y' OR trusted)
+    CHECK (wake_url ~ '\\.org$' OR label !~* 'y' OR sku SIMILAR TO 'x%' OR trusted)
 );",
     );
 }

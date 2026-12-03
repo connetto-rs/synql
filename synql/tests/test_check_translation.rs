@@ -256,6 +256,19 @@ CREATE TABLE syntaxes (
     folded TEXT NOT NULL CHECK (folded ~* '^(İ|ß|ᾳ|[ῳ]|ᾀ)$'),
     ranged TEXT NOT NULL CHECK (ranged ~ '^[\\x01-\\t]{2,}$')
 );
+CREATE TABLE similars (
+    id INT PRIMARY KEY,
+    sku TEXT NOT NULL CHECK (sku SIMILAR TO '[A-Z]{3}-[0-9]+'),
+    domain TEXT CHECK (domain SIMILAR TO '%.(com|org)'),
+    literal TEXT NOT NULL CHECK (literal SIMILAR TO '^a$|\\%_'),
+    hashed TEXT NOT NULL CHECK (hashed SIMILAR TO '#%#_%' ESCAPE '#'),
+    unescaped TEXT NOT NULL CHECK (unescaped NOT SIMILAR TO 'a\\%' ESCAPE ''),
+    quoted TEXT NOT NULL CHECK (quoted SIMILAR TO 'a\\\"b\\\"c'),
+    bracketed TEXT NOT NULL CHECK (bracketed SIMILAR TO '[^]%]\\[x'),
+    trailing TEXT NOT NULL CHECK (trailing SIMILAR TO 'ab\\'),
+    accented TEXT NOT NULL CHECK (accented SIMILAR TO 'é_x' ESCAPE 'é'),
+    classed TEXT NOT NULL CHECK (classed SIMILAR TO '[[:digit:]\\]+' ESCAPE '#')
+);
 CREATE TABLE annotations (
     id INT PRIMARY KEY,
     note TEXT,
@@ -359,6 +372,7 @@ synql-check-translation-spans.workspace = true
 synql-check-translation-expressions.workspace = true
 synql-check-translation-annotations.workspace = true
 synql-check-translation-syntaxes.workspace = true
+synql-check-translation-similars.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 "#;
@@ -826,6 +840,86 @@ fn regex_syntax_reads_as_postgresql_reads_it() {
     assert!(ranged("\u{5}\t\u{1}").is_ok());
     assert!(is_check_violation(ranged("\t")));
     assert!(is_check_violation(ranged("\t\n")));
+}
+
+#[test]
+fn similar_to_matches_as_postgresql_matches_its_regular_expression() {
+    use synql_check_translation_similars::similars;
+    type Similars = <similars::table as TableExt>::NewValues;
+    let sku = |value: &str| {
+        <Similars as ValidateColumn<similars::sku>>::validate_column(&value.to_owned())
+    };
+    let domain = |value: &str| {
+        <Similars as ValidateColumn<similars::domain>>::validate_column(&value.to_owned())
+    };
+    let literal = |value: &str| {
+        <Similars as ValidateColumn<similars::literal>>::validate_column(&value.to_owned())
+    };
+    let hashed = |value: &str| {
+        <Similars as ValidateColumn<similars::hashed>>::validate_column(&value.to_owned())
+    };
+    let unescaped = |value: &str| {
+        <Similars as ValidateColumn<similars::unescaped>>::validate_column(&value.to_owned())
+    };
+    let quoted = |value: &str| {
+        <Similars as ValidateColumn<similars::quoted>>::validate_column(&value.to_owned())
+    };
+    let bracketed = |value: &str| {
+        <Similars as ValidateColumn<similars::bracketed>>::validate_column(&value.to_owned())
+    };
+    let trailing = |value: &str| {
+        <Similars as ValidateColumn<similars::trailing>>::validate_column(&value.to_owned())
+    };
+    let accented = |value: &str| {
+        <Similars as ValidateColumn<similars::accented>>::validate_column(&value.to_owned())
+    };
+    let classed = |value: &str| {
+        <Similars as ValidateColumn<similars::classed>>::validate_column(&value.to_owned())
+    };
+
+    assert!(sku("ABC-12").is_ok());
+    assert!(is_check_violation(sku("ABC-12x")));
+    assert!(is_check_violation(sku("xABC-12")));
+    assert!(is_check_violation(sku("AB-12")));
+
+    assert!(domain("a.com").is_ok());
+    assert!(domain("line\nbreak.org").is_ok());
+    assert!(is_check_violation(domain("acom")));
+    assert!(is_check_violation(domain("a.net")));
+
+    assert!(literal("^a$").is_ok());
+    assert!(literal("%x").is_ok());
+    assert!(is_check_violation(literal("a")));
+    assert!(is_check_violation(literal("yx")));
+    assert!(is_check_violation(literal("%xy")));
+
+    assert!(hashed("%_").is_ok());
+    assert!(hashed("%_\nz").is_ok());
+    assert!(is_check_violation(hashed("a_x")));
+    assert!(is_check_violation(hashed("%a")));
+
+    assert!(unescaped("a%").is_ok());
+    assert!(unescaped("ab").is_ok());
+    assert!(is_check_violation(unescaped("a\\")));
+    assert!(is_check_violation(unescaped("a\\b")));
+
+    assert!(quoted("abc").is_ok());
+    assert!(is_check_violation(quoted("a\"b\"c")));
+
+    assert!(bracketed("a[x").is_ok());
+    assert!(is_check_violation(bracketed("%[x")));
+    assert!(is_check_violation(bracketed("][x")));
+    assert!(is_check_violation(bracketed("a\\[x")));
+
+    assert!(trailing("ab").is_ok());
+    assert!(is_check_violation(trailing("ab\\")));
+
+    assert!(accented("_x").is_ok());
+    assert!(is_check_violation(accented("ax")));
+
+    assert!(classed("1\\2").is_ok());
+    assert!(is_check_violation(classed("1a")));
+    assert!(is_check_violation(classed("[1]")));
 }
 
 #[test]

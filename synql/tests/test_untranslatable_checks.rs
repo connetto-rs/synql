@@ -238,34 +238,36 @@ fn regex_needs_a_literal_pattern() {
 }
 
 #[test]
-fn regex_needs_text_of_a_rust_string() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
-        "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK (name ~ 'a'));",
-    )
-    .expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let texts = ExternalCrate::new("texts")
-        .expect("A valid crate name")
-        .types([ExternalType::new(
-            syn::parse_quote!(::diesel::sql_types::Text),
-            syn::parse_quote!(::texts::Text),
-        )
-        .postgres_types(["text"])
-        .expect("A valid PostgreSQL type")
-        .into()])
-        .expect("Valid types")
-        .into();
-    let synql: SynQL<ParserDB> =
-        SynQL::new(&db, temp_dir.path()).name("untranslatable").external_crate(texts).into();
-    let error = synql.generate().expect_err("The text is not a Rust string");
-    assert!(
-        matches!(
-            &error,
-            Error::UnsupportedCheckConstraint { reason: UnsupportedCheck::Operator(operator), .. }
-                if operator == "~"
-        ),
-        "Unexpected error: {error:?}"
-    );
+fn pattern_matches_need_text_of_a_rust_string() {
+    for (check, operator) in [("name ~ 'a'", "~"), ("name SIMILAR TO 'a'", "SIMILAR TO")] {
+        let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
+            "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK ({check}));"
+        ))
+        .expect("Unable to parse the schema");
+        let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+        let texts = ExternalCrate::new("texts")
+            .expect("A valid crate name")
+            .types([ExternalType::new(
+                syn::parse_quote!(::diesel::sql_types::Text),
+                syn::parse_quote!(::texts::Text),
+            )
+            .postgres_types(["text"])
+            .expect("A valid PostgreSQL type")
+            .into()])
+            .expect("Valid types")
+            .into();
+        let synql: SynQL<ParserDB> =
+            SynQL::new(&db, temp_dir.path()).name("untranslatable").external_crate(texts).into();
+        let error = synql.generate().expect_err("The text is not a Rust string");
+        assert!(
+            matches!(
+                &error,
+                Error::UnsupportedCheckConstraint { reason: UnsupportedCheck::Operator(found), .. }
+                    if found == operator
+            ),
+            "Unexpected error for `{check}`: {error:?}"
+        );
+    }
 }
 
 #[test]
@@ -311,6 +313,44 @@ fn regex_patterns_rust_cannot_match_as_postgresql_does_are_unsupported() {
     ] {
         let reason = unsupported_reason(&format!(
             "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK (name ~ '{pattern}'));"
+        ));
+        assert!(
+            matches!(&reason, UnsupportedCheck::Expression(expression) if *expression == format!("'{pattern}'")),
+            "Unexpected reason for `{pattern}`: {reason:?}"
+        );
+    }
+}
+
+#[test]
+fn similar_to_needs_a_literal_pattern_and_escape() {
+    for (check, expression) in [
+        ("name SIMILAR TO other", "other"),
+        ("name SIMILAR TO 'a' ESCAPE other", "other"),
+        ("name SIMILAR TO 'a' ESCAPE 'ab'", "'ab'"),
+    ] {
+        let reason = unsupported_reason(&format!(
+            "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, other TEXT, CHECK ({check}));"
+        ));
+        assert!(
+            matches!(&reason, UnsupportedCheck::Expression(found) if found == expression),
+            "Unexpected reason for `{check}`: {reason:?}"
+        );
+    }
+}
+
+#[test]
+fn similar_to_patterns_postgresql_refuses_are_unsupported() {
+    for pattern in [
+        // More than two escape-double-quote separators.
+        r#"a\"b\"c\"d"#,
+        // Regular expressions PostgreSQL refuses after the conversion.
+        r"a**",
+        r"(a",
+        r"[a",
+        r"a{2",
+    ] {
+        let reason = unsupported_reason(&format!(
+            "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK (name SIMILAR TO '{pattern}'));"
         ));
         assert!(
             matches!(&reason, UnsupportedCheck::Expression(expression) if *expression == format!("'{pattern}'")),
