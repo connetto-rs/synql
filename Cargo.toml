@@ -12,6 +12,8 @@ time_requirements = "0.1.0"
 sqlparser = {version = "0.64", git = "https://github.com/apache/datafusion-sqlparser-rs", branch = "main" }
 quote = "1.0"
 proc-macro2 = "1.0"
+regex = "1.12"
+regex-syntax = "0.8"
 inflection-rs = {git = "https://github.com/LucaCappelletti94/inflection-rs", branch = "main"}
 strum = { version = "0.27", features = ["derive"] }
 strum_macros = "0.27"

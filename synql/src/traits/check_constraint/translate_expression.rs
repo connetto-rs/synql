@@ -19,7 +19,7 @@ use sqlparser::ast::{
     FunctionArguments, Ident, InTarget, Interval, UnaryOperator, Value, ValueWithSpan,
 };
 
-use super::{interval::fixed_microseconds, like_pattern::LikePattern};
+use super::{interval::fixed_microseconds, like_pattern::LikePattern, regex_pattern::RegexPattern};
 use crate::{
     Error,
     structs::{ExternalTypeRef, Trait, UnsupportedCheck, Workspace},
@@ -1093,6 +1093,15 @@ where
             }
             Expr::Function(function) if is_now(expr) => self.now_operand(function, type_hint),
             Expr::Function(function) => self.function_operand(function),
+            Expr::BinaryOp {
+                left: text,
+                op:
+                    op @ (BinaryOperator::PGRegexMatch
+                    | BinaryOperator::PGRegexIMatch
+                    | BinaryOperator::PGRegexNotMatch
+                    | BinaryOperator::PGRegexNotIMatch),
+                right: pattern,
+            } => self.regex_operand(text, op, pattern),
             Expr::BinaryOp { left, op: op @ (BinaryOperator::And | BinaryOperator::Or), right } => {
                 let left = self.operand(left, None)?;
                 let right = self.operand(right, None)?;
@@ -1337,14 +1346,9 @@ where
             let operator = if case_insensitive { "ILIKE" } else { "LIKE" };
             return Err(self.unsupported(UnsupportedCheck::Operator(operator.to_owned())));
         }
-        let unsupported_pattern =
-            || self.unsupported(UnsupportedCheck::Expression(pattern.to_string()));
-        let Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(literal), .. }) =
-            strip_nesting(pattern)
-        else {
-            return Err(unsupported_pattern());
-        };
-        let like = LikePattern::parse(literal, case_insensitive).ok_or_else(unsupported_pattern)?;
+        let literal = self.pattern_literal(pattern)?;
+        let like = LikePattern::parse(literal, case_insensitive)
+            .ok_or_else(|| self.unsupported_pattern(pattern))?;
         let characters = if case_insensitive {
             quote! { text.chars().flat_map(char::to_lowercase) }
         } else {
@@ -1371,6 +1375,72 @@ where
             ty: self.workspace.bool(),
             columns: text.columns,
         })
+    }
+
+    /// Translates PostgreSQL's `~`, `~*`, `!~` or `!~*` against a literal
+    /// pattern, NULL when the text is NULL.
+    ///
+    /// The generated code compiles the pattern with the `regex` crate once,
+    /// on its first match.
+    fn regex_operand(
+        &self,
+        text: &Expr,
+        op: &BinaryOperator,
+        pattern: &Expr,
+    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let text = self.operand(text, Some(self.workspace.string()))?;
+        if !text.ty.is_string() {
+            return Err(self.unsupported(UnsupportedCheck::Operator(op.to_string())));
+        }
+        let case_insensitive =
+            matches!(op, BinaryOperator::PGRegexIMatch | BinaryOperator::PGRegexNotIMatch);
+        let regex = RegexPattern::parse(self.pattern_literal(pattern)?, case_insensitive)
+            .ok_or_else(|| self.unsupported_pattern(pattern))?;
+        let negation =
+            matches!(op, BinaryOperator::PGRegexNotMatch | BinaryOperator::PGRegexNotIMatch)
+                .then(|| quote! { ! });
+        let owned = !text.by_reference;
+        let matches = if text.nullable {
+            let receiver = text.receiver();
+            let haystack = comparable(&quote! { text }, owned);
+            quote! { #receiver.map(|text| #negation PATTERN.is_match(#haystack)) }
+        } else {
+            let haystack = comparable(&text.receiver(), owned);
+            quote! { #negation PATTERN.is_match(#haystack) }
+        };
+        let syntax = regex.as_str();
+        Ok(Operand {
+            tokens: quote! {{
+                static PATTERN: ::std::sync::LazyLock<::regex::Regex> =
+                    ::std::sync::LazyLock::new(|| {
+                        ::regex::Regex::new(#syntax)
+                            .expect("synql compiled the pattern when generating this crate")
+                    });
+                #matches
+            }},
+            binding: Binding::Block,
+            nullable: text.nullable,
+            by_reference: false,
+            borrowed: None,
+            ty: self.workspace.bool(),
+            columns: text.columns,
+        })
+    }
+
+    /// Returns the text of the literal pattern of `LIKE`, `ILIKE` or a
+    /// regular expression match.
+    fn pattern_literal<'pattern>(&self, pattern: &'pattern Expr) -> Result<&'pattern str, Error> {
+        match strip_nesting(pattern) {
+            Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(literal), .. }) => {
+                Ok(literal)
+            }
+            _ => Err(self.unsupported_pattern(pattern)),
+        }
+    }
+
+    /// Returns the error for a pattern without a Rust translation.
+    fn unsupported_pattern(&self, pattern: &Expr) -> Error {
+        self.unsupported(UnsupportedCheck::Expression(pattern.to_string()))
     }
 
     /// Translates a call to a built-in function of one argument that

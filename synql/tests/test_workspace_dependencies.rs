@@ -119,9 +119,15 @@ fn unused_built_in_crates_are_not_declared() {
         "CREATE TABLE notes (id INT PRIMARY KEY, body TEXT NOT NULL CHECK (body <> ''));",
         |builder| builder,
     );
-    for unused in
-        ["sqlitegis", "rosetta-time", "rosetta-utc", "rosetta-uuid", "serde_json", "registered"]
-    {
+    for unused in [
+        "sqlitegis",
+        "rosetta-time",
+        "rosetta-utc",
+        "rosetta-uuid",
+        "serde_json",
+        "regex",
+        "registered",
+    ] {
         assert!(
             !dependencies.iter().any(|name| name == unused),
             "`{unused}` is declared but unused: {dependencies:?}"

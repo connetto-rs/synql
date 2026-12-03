@@ -759,6 +759,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
             .std()
             .serde()
             .serde_json()
+            .regex()
             .validation_errors()
             .sqlitegis(maximum_number_of_columns)
             .diesel_builders(maximum_number_of_columns_in_builder)

@@ -234,6 +234,34 @@ CREATE TABLE spans (
     CHECK (amount = 0 OR amount BETWEEN low AND high),
     CHECK (amount = 0 OR amount NOT BETWEEN gap_low AND gap_high)
 );
+CREATE TABLE expressions (
+    id INT PRIMARY KEY,
+    table_name TEXT NOT NULL CHECK ((table_name ~ '^[a-z_][a-z0-9_]*$') AND length(table_name) <= 63),
+    wake_url TEXT CHECK ((wake_url ~ '^https://[^[:space:]/?#]+') AND length(wake_url) <= 2048),
+    shout TEXT NOT NULL CHECK (shout ~* '^x[a-c]+\\d{2,3}$'),
+    tame TEXT NOT NULL CHECK (tame !~ 'a.b') CHECK (tame !~* '^QU'),
+    code TEXT NOT NULL CHECK (code ~ '^(ab|c)?\\.\\u00e9{2}$|\\A\\(\\x41*?\\)\\Z'),
+    bracket TEXT NOT NULL CHECK (bracket ~ '^[]a\\-]\\s\\w+$'),
+    lowered TEXT CHECK (lower(lowered) ~ '^[a-z]*$'),
+    digitless TEXT NOT NULL CHECK (NOT (digitless ~ '\\d'))
+);
+CREATE TABLE syntaxes (
+    id INT PRIMARY KEY,
+    quoted TEXT NOT NULL CHECK (quoted ~ '***=a.b') CHECK (quoted ~ '(?q)a.b'),
+    opted TEXT NOT NULL CHECK (opted ~ '***:(?it)^ab$') CHECK (opted ~* '(?cs)B'),
+    escapes TEXT NOT NULL CHECK (escapes ~ '^\\a\\b\\B\\e\\f\\n\\r\\t\\v\\cA\\u0041\\U00000042\\x43\\0\\012\\x7b$'),
+    shorthands TEXT NOT NULL CHECK (shorthands ~ '^\\D\\S\\W[\\D][\\d\\s]$'),
+    classes TEXT NOT NULL CHECK (classes ~ '^[[:alnum:]][[:alpha:]][[:ascii:]][[:blank:]][[:cntrl:]][[:digit:]][[:graph:]][[:lower:]][[:print:]][[:punct:]][[:space:]][[:upper:]][[:word:]][[:xdigit:]]$'),
+    cased TEXT NOT NULL CHECK (cased ~* '^[[:lower:]]+$'),
+    folded TEXT NOT NULL CHECK (folded ~* '^(İ|ß|ᾳ|[ῳ]|ᾀ)$'),
+    ranged TEXT NOT NULL CHECK (ranged ~ '^[\\x01-\\t]{2,}$')
+);
+CREATE TABLE annotations (
+    id INT PRIMARY KEY,
+    note TEXT,
+    trusted BOOLEAN NOT NULL,
+    CHECK (note ~ '^@' OR trusted)
+);
 ";
 
 const CHECKS_MANIFEST: &str = r#"[package]
@@ -328,6 +356,9 @@ synql-check-translation-teams.workspace = true
 synql-check-translation-mirrors.workspace = true
 synql-check-translation-consents.workspace = true
 synql-check-translation-spans.workspace = true
+synql-check-translation-expressions.workspace = true
+synql-check-translation-annotations.workspace = true
+synql-check-translation-syntaxes.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 "#;
@@ -627,6 +658,174 @@ fn like_matches_postgresql_wildcards_and_casing() {
     assert!(spread("bab").is_ok());
     assert!(is_check_violation(spread("ba")));
     assert!(is_check_violation(spread("")));
+}
+
+#[test]
+fn regexes_match_as_postgresql_matches_them() {
+    use synql_check_translation_expressions::expressions;
+    type Expressions = <expressions::table as TableExt>::NewValues;
+    let table_name = |value: &str| {
+        <Expressions as ValidateColumn<expressions::table_name>>::validate_column(&value.to_owned())
+    };
+    let wake_url = |value: &str| {
+        <Expressions as ValidateColumn<expressions::wake_url>>::validate_column(&value.to_owned())
+    };
+    let shout = |value: &str| {
+        <Expressions as ValidateColumn<expressions::shout>>::validate_column(&value.to_owned())
+    };
+    let tame = |value: &str| {
+        <Expressions as ValidateColumn<expressions::tame>>::validate_column(&value.to_owned())
+    };
+    let code = |value: &str| {
+        <Expressions as ValidateColumn<expressions::code>>::validate_column(&value.to_owned())
+    };
+    let bracket = |value: &str| {
+        <Expressions as ValidateColumn<expressions::bracket>>::validate_column(&value.to_owned())
+    };
+    let lowered = |value: &str| {
+        <Expressions as ValidateColumn<expressions::lowered>>::validate_column(&value.to_owned())
+    };
+    let digitless = |value: &str| {
+        <Expressions as ValidateColumn<expressions::digitless>>::validate_column(&value.to_owned())
+    };
+
+    assert!(table_name("app_list_entries").is_ok());
+    assert!(table_name("_x9").is_ok());
+    assert!(table_name(&"a".repeat(63)).is_ok());
+    assert!(table_name(&"a".repeat(64)).is_err());
+    assert!(is_check_violation(table_name("9lives")));
+    assert!(is_check_violation(table_name("Apps")));
+    assert!(is_check_violation(table_name("apps-list")));
+    assert!(is_check_violation(table_name("")));
+    assert!(is_check_violation(table_name("apps\n")));
+
+    assert!(wake_url("https://example.org/wake?now").is_ok());
+    assert!(wake_url("https://é").is_ok());
+    assert!(is_check_violation(wake_url("http://example.org")));
+    assert!(is_check_violation(wake_url("https://")));
+    assert!(is_check_violation(wake_url("https:///path")));
+    assert!(is_check_violation(wake_url("https:// example.org")));
+    assert!(is_check_violation(wake_url("https://\u{2003}example.org")));
+    assert!(is_check_violation(wake_url(" https://example.org")));
+
+    assert!(shout("xab12").is_ok());
+    assert!(shout("XaBC123").is_ok());
+    assert!(is_check_violation(shout("xd12")));
+    assert!(is_check_violation(shout("xa1")));
+    assert!(is_check_violation(shout("xa1234")));
+
+    assert!(tame("ab").is_ok());
+    assert!(tame("aqu").is_ok());
+    assert!(is_check_violation(tame("xa\nb")));
+    assert!(is_check_violation(tame("aéb")));
+    assert!(is_check_violation(tame("qUiet")));
+
+    assert!(code("ab.éé").is_ok());
+    assert!(code(".éé").is_ok());
+    assert!(code("()").is_ok());
+    assert!(code("(AA)").is_ok());
+    assert!(is_check_violation(code("abc.éé")));
+    assert!(is_check_violation(code("ab.é")));
+    assert!(is_check_violation(code("abxéé")));
+    assert!(is_check_violation(code("(a)")));
+    assert!(is_check_violation(code("x(A)")));
+
+    assert!(bracket("] x").is_ok());
+    assert!(bracket("-\tü_1").is_ok());
+    assert!(bracket("a\u{3000}x").is_ok());
+    assert!(is_check_violation(bracket("\\ x")));
+    assert!(is_check_violation(bracket("b x")));
+    assert!(is_check_violation(bracket("a x-")));
+
+    assert!(lowered("ABC").is_ok());
+    assert!(is_check_violation(lowered("À")));
+
+    assert!(digitless("abc").is_ok());
+    assert!(is_check_violation(digitless("a1")));
+    assert!(digitless("a\u{663}").is_ok());
+}
+
+#[test]
+fn regexes_follow_three_valued_logic() {
+    use synql_check_translation_annotations::annotations;
+    let validate = |note: Option<&str>, trusted: bool| {
+        let mut values = annotations::table::empty_new_values();
+        SetColumn::<annotations::note>::set_column(&mut values, note.map(str::to_owned));
+        SetColumn::<annotations::trusted>::set_column(&mut values, trusted);
+        ValidateRecord::<annotations::table>::validate_record(&values)
+    };
+    assert!(validate(None, false).is_ok());
+    assert!(validate(Some("@tag"), false).is_ok());
+    assert!(validate(Some("tag"), true).is_ok());
+    assert!(is_check_violation(validate(Some("tag"), false)));
+}
+
+#[test]
+fn regex_syntax_reads_as_postgresql_reads_it() {
+    use synql_check_translation_syntaxes::syntaxes;
+    type Syntaxes = <syntaxes::table as TableExt>::NewValues;
+    let quoted = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::quoted>>::validate_column(&value.to_owned())
+    };
+    let opted = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::opted>>::validate_column(&value.to_owned())
+    };
+    let escapes = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::escapes>>::validate_column(&value.to_owned())
+    };
+    let shorthands = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::shorthands>>::validate_column(&value.to_owned())
+    };
+    let classes = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::classes>>::validate_column(&value.to_owned())
+    };
+    let cased = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::cased>>::validate_column(&value.to_owned())
+    };
+    let folded = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::folded>>::validate_column(&value.to_owned())
+    };
+    let ranged = |value: &str| {
+        <Syntaxes as ValidateColumn<syntaxes::ranged>>::validate_column(&value.to_owned())
+    };
+
+    assert!(quoted("xa.by").is_ok());
+    assert!(is_check_violation(quoted("axb")));
+
+    assert!(opted("aB").is_ok());
+    assert!(is_check_violation(opted("ab")));
+    assert!(is_check_violation(opted("AX")));
+
+    assert!(escapes("\u{7}\u{8}\\\u{1b}\u{c}\n\r\t\u{b}\u{1}ABC\0\n{").is_ok());
+    assert!(is_check_violation(escapes("\u{7}\u{8}\\\u{1b}\u{c}\n\r\t\u{b}\u{1}ABC0\n{")));
+
+    assert!(shorthands("a!-x5").is_ok());
+    assert!(shorthands("a!-x\u{3000}").is_ok());
+    assert!(is_check_violation(shorthands("1!-x5")));
+    assert!(is_check_violation(shorthands("a !x5")));
+    assert!(is_check_violation(shorthands("a!_x5")));
+    assert!(is_check_violation(shorthands("a!-55")));
+
+    assert!(classes("1aZ \u{1}9!b ;\nQ_f").is_ok());
+    assert!(classes("éÀ\u{7f}\t\u{85}0€ß\u{3000}€\u{2003}ΩжF").is_ok());
+    assert!(is_check_violation(classes("1aZ\u{a0}\u{1}9!b ;\nQ_f")));
+    assert!(is_check_violation(classes("1aZ \u{1}9 b ;\nQ_f")));
+    assert!(is_check_violation(classes("1aZ \u{1}9!b ;\nQ_g")));
+
+    assert!(cased("ABc").is_ok());
+    assert!(is_check_violation(cased("a1")));
+
+    for accepted in ["i", "İ", "ß", "ᾳ", "ᾼ", "ῳ", "ῼ", "ᾀ", "ᾈ"] {
+        assert!(folded(accepted).is_ok(), "{accepted} is rejected");
+    }
+    for rejected in ["I", "SS", "ss", "ᾉ"] {
+        assert!(is_check_violation(folded(rejected)), "{rejected} is accepted");
+    }
+
+    assert!(ranged("\t\t").is_ok());
+    assert!(ranged("\u{5}\t\u{1}").is_ok());
+    assert!(is_check_violation(ranged("\t")));
+    assert!(is_check_violation(ranged("\t\n")));
 }
 
 #[test]

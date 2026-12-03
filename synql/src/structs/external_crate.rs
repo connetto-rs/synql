@@ -15,6 +15,7 @@ mod builder;
 mod core_crate;
 mod diesel_builders;
 mod diesel_crate;
+mod regex;
 mod rosetta_time;
 mod rosetta_utc;
 mod rosetta_uuid_crate;
