@@ -138,6 +138,12 @@ CREATE TABLE enrolments (
     alias TEXT CHECK (0 < length(alias)),
     blank TEXT NOT NULL CHECK (octet_length(blank) <= 0),
     void TEXT CHECK (length(void) < 1),
+    quoted TEXT NOT NULL CHECK (octet_length(quoted) > '0'),
+    casted BYTEA NOT NULL CHECK (octet_length(casted) >= 1::int),
+    capped TEXT CHECK (length(capped) < '1'),
+    hollow BYTEA CHECK (1 > octet_length(hollow)) CHECK (0 = octet_length(hollow)),
+    bare TEXT CHECK (0 >= length(bare)),
+    stamp BYTEA CHECK (0 <> octet_length(stamp)),
     seal BYTEA,
     note TEXT,
     trusted BOOLEAN NOT NULL,
@@ -1022,6 +1028,25 @@ fn lengths_bounded_by_zero_or_one_test_emptiness() {
     let void = <Enrolments as ValidateColumn<enrolments::void>>::validate_column;
     assert!(text(void, "").is_ok());
     assert!(exceeds_max_length(text(void, "é")));
+    let quoted = <Enrolments as ValidateColumn<enrolments::quoted>>::validate_column;
+    assert!(text(quoted, "é").is_ok());
+    assert!(is_check_violation(text(quoted, "")));
+    let capped = <Enrolments as ValidateColumn<enrolments::capped>>::validate_column;
+    assert!(text(capped, "").is_ok());
+    assert!(exceeds_max_length(text(capped, "é")));
+    let bare = <Enrolments as ValidateColumn<enrolments::bare>>::validate_column;
+    assert!(text(bare, "").is_ok());
+    assert!(is_check_violation(text(bare, "é")));
+    let bytes = |validate: fn(&Vec<u8>) -> Result<(), ValidationError>, bytes: &[u8]| validate(&bytes.to_vec());
+    let casted = <Enrolments as ValidateColumn<enrolments::casted>>::validate_column;
+    assert!(bytes(casted, &[7]).is_ok());
+    assert!(is_check_violation(bytes(casted, &[])));
+    let hollow = <Enrolments as ValidateColumn<enrolments::hollow>>::validate_column;
+    assert!(bytes(hollow, &[]).is_ok());
+    assert!(is_check_violation(bytes(hollow, &[7])));
+    let stamp = <Enrolments as ValidateColumn<enrolments::stamp>>::validate_column;
+    assert!(bytes(stamp, &[7]).is_ok());
+    assert!(is_check_violation(bytes(stamp, &[])));
 
     let validate = |seal: Option<Vec<u8>>, note: Option<&str>, trusted: bool| {
         let mut values = enrolments::table::empty_new_values();
