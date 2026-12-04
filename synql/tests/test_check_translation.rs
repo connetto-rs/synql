@@ -233,6 +233,13 @@ CREATE TABLE mirrors (
     CHECK (((copy_low, low)) = (low, copy_low)),
     CHECK ((label, low) <> ('none', 0))
 );
+CREATE TABLE equalities (
+    id INT PRIMARY KEY,
+    pinned INT NOT NULL CHECK (pinned = 5) CHECK (5 = pinned),
+    first_count INT NOT NULL,
+    second_count INT NOT NULL,
+    CHECK (first_count = second_count)
+);
 CREATE TABLE consents (
     id INT PRIMARY KEY,
     allowance_percent INT CHECK (allowance_percent BETWEEN 0 AND 100),
@@ -389,6 +396,7 @@ synql-check-translation-namespaces.workspace = true
 synql-check-translation-principals.workspace = true
 synql-check-translation-teams.workspace = true
 synql-check-translation-mirrors.workspace = true
+synql-check-translation-equalities.workspace = true
 synql-check-translation-consents.workspace = true
 synql-check-translation-spans.workspace = true
 synql-check-translation-expressions.workspace = true
@@ -1193,6 +1201,25 @@ fn quoted_literals_take_the_type_of_the_other_operand() {
         rank(100),
         Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeStrictlySmallerThanScalar(..))
     ));
+}
+
+#[test]
+fn equalities_with_a_column_or_a_number_reject_other_values() {
+    use synql_check_translation_equalities::equalities;
+    type Equalities = <equalities::table as TableExt>::NewValues;
+    let pinned =
+        |pinned: i32| <Equalities as ValidateColumn<equalities::pinned>>::validate_column(&pinned);
+    assert!(pinned(5).is_ok());
+    assert!(is_check_violation(pinned(4)));
+    let validate = |first_count: i32, second_count: i32| {
+        let mut values = equalities::table::empty_new_values();
+        SetColumn::<equalities::pinned>::set_column(&mut values, 5);
+        SetColumn::<equalities::first_count>::set_column(&mut values, first_count);
+        SetColumn::<equalities::second_count>::set_column(&mut values, second_count);
+        ValidateRecord::<equalities::table>::validate_record(&values)
+    };
+    assert!(validate(3, 3).is_ok());
+    assert!(is_check_violation(validate(3, 4)));
 }
 
 #[test]
