@@ -275,68 +275,87 @@ fn takes_type_hint(expr: &Expr) -> bool {
     matches!(strip_nesting(expr), Expr::Value(_)) || is_now(expr) || now_shift(expr).is_some()
 }
 
-/// Returns the operator with its operands swapped, for the comparison
-/// operators.
-fn invert_operator(op: &BinaryOperator) -> Option<BinaryOperator> {
-    Some(match op {
-        BinaryOperator::Eq => BinaryOperator::Eq,
-        BinaryOperator::NotEq => BinaryOperator::NotEq,
-        BinaryOperator::Gt => BinaryOperator::Lt,
-        BinaryOperator::Lt => BinaryOperator::Gt,
-        BinaryOperator::GtEq => BinaryOperator::LtEq,
-        BinaryOperator::LtEq => BinaryOperator::GtEq,
-        _ => return None,
-    })
+/// A SQL comparison operator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Comparison {
+    /// `=`
+    Eq,
+    /// `<>`
+    NotEq,
+    /// `<`
+    Lt,
+    /// `<=`
+    LtEq,
+    /// `>`
+    Gt,
+    /// `>=`
+    GtEq,
 }
 
-/// Returns the Rust comparison operator for the SQL comparison operator.
-fn comparison_operator(op: &BinaryOperator) -> Option<TokenStream> {
-    Some(match op {
-        BinaryOperator::Eq => quote! { == },
-        BinaryOperator::NotEq => quote! { != },
-        BinaryOperator::Gt => quote! { > },
-        BinaryOperator::Lt => quote! { < },
-        BinaryOperator::GtEq => quote! { >= },
-        BinaryOperator::LtEq => quote! { <= },
-        _ => return None,
-    })
-}
-
-/// Splits a comparison of a call to `length` or `octet_length` with the
-/// integer literal 0 or 1 into the call and whether the comparison is TRUE
-/// exactly when the measured value is empty or exactly when it is not.
-fn emptiness_comparison<'expr>(
-    left: &'expr Expr,
-    op: &BinaryOperator,
-    right: &'expr Expr,
-) -> Option<(&'expr Function, bool)> {
-    let inverted;
-    let (length, op, bound) = match (strip_nesting(left), strip_nesting(right)) {
-        (Expr::Function(length), Expr::Value(ValueWithSpan { value: bound, .. })) => {
-            (length, op, bound)
-        }
-        (Expr::Value(ValueWithSpan { value: bound, .. }), Expr::Function(length)) => {
-            inverted = invert_operator(op)?;
-            (length, &inverted, bound)
-        }
-        _ => return None,
-    };
-    if !is_call_to(length, "length") && !is_call_to(length, "octet_length") {
-        return None;
+impl Comparison {
+    /// Returns the comparison the SQL operator makes, if it makes one.
+    fn of(op: &BinaryOperator) -> Option<Self> {
+        Some(match op {
+            BinaryOperator::Eq => Self::Eq,
+            BinaryOperator::NotEq => Self::NotEq,
+            BinaryOperator::Lt => Self::Lt,
+            BinaryOperator::LtEq => Self::LtEq,
+            BinaryOperator::Gt => Self::Gt,
+            BinaryOperator::GtEq => Self::GtEq,
+            _ => return None,
+        })
     }
-    Some((length, tests_emptiness(op, bound)?))
+
+    /// Returns the comparison with its operands swapped.
+    fn swapped(self) -> Self {
+        match self {
+            Self::Eq | Self::NotEq => self,
+            Self::Lt => Self::Gt,
+            Self::LtEq => Self::GtEq,
+            Self::Gt => Self::Lt,
+            Self::GtEq => Self::LtEq,
+        }
+    }
+
+    /// Returns the comparison that is TRUE exactly when this one is FALSE,
+    /// between totally ordered values.
+    fn negated(self) -> Self {
+        match self {
+            Self::Eq => Self::NotEq,
+            Self::NotEq => Self::Eq,
+            Self::Lt => Self::GtEq,
+            Self::LtEq => Self::Gt,
+            Self::Gt => Self::LtEq,
+            Self::GtEq => Self::Lt,
+        }
+    }
+
+    /// Returns the Rust comparison operator.
+    fn operator(self) -> TokenStream {
+        match self {
+            Self::Eq => quote! { == },
+            Self::NotEq => quote! { != },
+            Self::Lt => quote! { < },
+            Self::LtEq => quote! { <= },
+            Self::Gt => quote! { > },
+            Self::GtEq => quote! { >= },
+        }
+    }
 }
 
-/// Returns `Some(true)` when `length <op> bound` is TRUE exactly when the
-/// length is 0 and `Some(false)` when it is TRUE exactly when the length is
-/// not 0, the bounds Rust writes through `is_empty`.
-fn tests_emptiness(op: &BinaryOperator, bound: &Value) -> Option<bool> {
-    let Value::Number(bound, _) = bound else {
-        return None;
-    };
-    match (op, bound.parse::<u8>().ok()?) {
-        (BinaryOperator::Eq | BinaryOperator::LtEq, 0) | (BinaryOperator::Lt, 1) => Some(true),
-        (BinaryOperator::NotEq | BinaryOperator::Gt, 0) | (BinaryOperator::GtEq, 1) => Some(false),
+/// Returns the value of a `usize` literal of at most 255, as the translation
+/// of a literal bound writes it.
+fn small_usize_literal(tokens: &TokenStream) -> Option<u8> {
+    tokens.to_string().strip_suffix("usize")?.parse().ok()
+}
+
+/// Returns `Some(true)` when `length <comparison> bound` is TRUE exactly when
+/// the length is 0 and `Some(false)` when it is TRUE exactly when the length
+/// is not 0, the bounds Rust writes through `is_empty`.
+fn tests_emptiness(comparison: Comparison, bound: u8) -> Option<bool> {
+    match (comparison, bound) {
+        (Comparison::Eq | Comparison::LtEq, 0) | (Comparison::Lt, 1) => Some(true),
+        (Comparison::NotEq | Comparison::Gt, 0) | (Comparison::GtEq, 1) => Some(false),
         _ => None,
     }
 }
@@ -532,12 +551,9 @@ where
         }
         // `NOT BETWEEN` is FALSE when the value is neither below the lower
         // bound nor above the upper bound.
-        if let Expr::Between { expr: value, negated: true, low, high } = strip_nesting(expr)
-            && let (Some(not_below), Some(not_above)) = (
-                self.negated_comparison(value, &BinaryOperator::Lt, low)?,
-                self.negated_comparison(value, &BinaryOperator::Gt, high)?,
-            )
-        {
+        if let Expr::Between { expr: value, negated: true, low, high } = strip_nesting(expr) {
+            let not_below = self.negated_comparison(value, Comparison::Lt, low)?;
+            let not_above = self.negated_comparison(value, Comparison::Gt, high)?;
             return Ok(quote! { #not_below && #not_above });
         }
         if let Expr::BinaryOp { left, op, right } = strip_nesting(expr) {
@@ -554,16 +570,15 @@ where
                 // its negation is TRUE.
                 return Ok(self.row_comparison(expr, left_row, op, right_row, true)?.operand());
             }
-            if let Some(negation) = self.negated_comparison(left, op, right)? {
-                return Ok(negation);
+            if let Some(comparison) = Comparison::of(op) {
+                return self.negated_comparison(left, comparison, right);
             }
         }
         let tokens = operand.operand();
         Ok(quote! { !#tokens })
     }
 
-    /// Translates the negation of a comparison that cannot be NULL, or
-    /// returns `None` when the operator is not a comparison.
+    /// Translates the negation of a comparison that cannot be NULL.
     ///
     /// The negation of a comparison of totally ordered values is the
     /// comparison with the opposite operator. Partially ordered values, as
@@ -572,23 +587,25 @@ where
     fn negated_comparison(
         &self,
         left: &Expr,
-        op: &BinaryOperator,
+        comparison: Comparison,
         right: &Expr,
-    ) -> Result<Option<TokenStream>, Error> {
-        if let Some((length, empty)) = emptiness_comparison(left, op, right) {
-            return Ok(Some(self.emptiness_operand(length, !empty)?.operand()));
+    ) -> Result<TokenStream, Error> {
+        let (left_operand, right_operand) = self.operand_pair(left, right, None)?;
+        if let Some((length, empty)) =
+            Self::emptiness_comparison(left, &left_operand, comparison, right, &right_operand)
+        {
+            return Ok(self.emptiness_operand(length, !empty)?.operand());
         }
-        let (opposite, violated_ordering) = match op {
-            BinaryOperator::Eq => (quote! { != }, None),
-            BinaryOperator::NotEq => (quote! { == }, None),
-            BinaryOperator::Lt => (quote! { >= }, Some(quote! { is_ge })),
-            BinaryOperator::LtEq => (quote! { > }, Some(quote! { is_gt })),
-            BinaryOperator::Gt => (quote! { <= }, Some(quote! { is_le })),
-            BinaryOperator::GtEq => (quote! { < }, Some(quote! { is_lt })),
-            _ => return Ok(None),
+        let (left, right) = (left_operand, right_operand);
+        let violated_ordering = match comparison {
+            Comparison::Eq | Comparison::NotEq => None,
+            Comparison::Lt => Some(quote! { is_ge }),
+            Comparison::LtEq => Some(quote! { is_gt }),
+            Comparison::Gt => Some(quote! { is_le }),
+            Comparison::GtEq => Some(quote! { is_lt }),
         };
-        let (left, right) = self.operand_pair(left, right, None)?;
-        Ok(Some(match violated_ordering {
+        let opposite = comparison.negated().operator();
+        Ok(match violated_ordering {
             Some(violated_ordering) if !left.ty.supports_trait(Trait::Ord) => {
                 let receiver = left.borrowed_receiver();
                 let reference = right.reference();
@@ -603,7 +620,29 @@ where
                     comparable(&right.operand(), right.ty.is_string() && !right.by_reference);
                 quote! { #left_tokens #opposite #right_tokens }
             }
-        }))
+        })
+    }
+
+    /// Splits a comparison of a call to `length` or `octet_length` with an
+    /// operand that translates to the literal 0 or 1 into the call and whether
+    /// the comparison is TRUE exactly when the measured value is empty or
+    /// exactly when it is not.
+    fn emptiness_comparison<'expr>(
+        left: &'expr Expr,
+        left_operand: &Operand<'workspace, 'db, DB>,
+        comparison: Comparison,
+        right: &'expr Expr,
+        right_operand: &Operand<'workspace, 'db, DB>,
+    ) -> Option<(&'expr Function, bool)> {
+        let (length, comparison, bound) = match (strip_nesting(left), strip_nesting(right)) {
+            (Expr::Function(length), _) => (length, comparison, right_operand),
+            (_, Expr::Function(length)) => (length, comparison.swapped(), left_operand),
+            _ => return None,
+        };
+        if !is_call_to(length, "length") && !is_call_to(length, "octet_length") {
+            return None;
+        }
+        Some((length, tests_emptiness(comparison, small_usize_literal(&bound.tokens)?)?))
     }
 
     /// Maps the expression to a dedicated validation error, when one exists
@@ -612,36 +651,32 @@ where
         let Expr::BinaryOp { left, right, op } = expr else {
             return Ok(None);
         };
+        let Some(comparison) = Comparison::of(op) else {
+            return Ok(None);
+        };
         Ok(match (left.as_ref(), right.as_ref()) {
             (
                 Expr::Identifier(Ident { value: ident, .. }),
                 Expr::Value(ValueWithSpan { value, .. }),
-            ) => self.map_value_expr_to_single_field_error(ident, value, op)?,
+            ) => self.map_value_expr_to_single_field_error(ident, value, comparison)?,
             (Expr::Identifier(Ident { value: ident, .. }), Expr::Function(func))
                 if func.name.to_string() == "NOW" =>
             {
-                self.map_expr_to_in_the_past_error(ident, op)?
+                self.map_expr_to_in_the_past_error(ident, comparison)?
             }
             (Expr::Function(func), Expr::Value(ValueWithSpan { value, .. }))
                 if func.name.to_string() == "length" =>
             {
-                self.map_expr_to_max_length_error(func, value, op)?
+                self.map_expr_to_max_length_error(func, value, comparison)?
             }
             (
                 Expr::Value(ValueWithSpan { value, .. }),
                 Expr::Identifier(Ident { value: ident, .. }),
-            ) => {
-                match invert_operator(op) {
-                    Some(inverted) => {
-                        self.map_value_expr_to_single_field_error(ident, value, &inverted)?
-                    }
-                    None => None,
-                }
-            }
+            ) => self.map_value_expr_to_single_field_error(ident, value, comparison.swapped())?,
             (
                 Expr::Identifier(Ident { value: left_ident, .. }),
                 Expr::Identifier(Ident { value: right_ident, .. }),
-            ) => self.map_expr_to_double_field_error(left_ident, right_ident, op)?,
+            ) => self.map_expr_to_double_field_error(left_ident, right_ident, comparison)?,
             _ => None,
         })
     }
@@ -650,15 +685,15 @@ where
     fn map_expr_to_in_the_past_error(
         &self,
         ident: &str,
-        op: &BinaryOperator,
+        comparison: Comparison,
     ) -> Result<Option<Check>, Error> {
         let column = self.column(ident)?;
         if self.is_optional_column(column)? {
             return Ok(None);
         }
-        let operator = match op {
-            BinaryOperator::Lt => quote! { >= },
-            BinaryOperator::LtEq => quote! { > },
+        let operator = match comparison {
+            Comparison::Lt => quote! { >= },
+            Comparison::LtEq => quote! { > },
             _ => return Ok(None),
         };
         let column_ident = column.column_snake_ident();
@@ -680,7 +715,7 @@ where
         &self,
         func: &Function,
         value: &Value,
-        op: &BinaryOperator,
+        comparison: Comparison,
     ) -> Result<Option<Check>, Error> {
         let [FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(ident)))] =
             call_arguments(func)
@@ -688,9 +723,9 @@ where
             return Ok(None);
         };
         let column = self.column(&ident.value)?;
-        let violation = match op {
-            BinaryOperator::Lt => quote! { >= },
-            BinaryOperator::LtEq => quote! { > },
+        let violation = match comparison {
+            Comparison::Lt => quote! { >= },
+            Comparison::LtEq => quote! { > },
             _ => return Ok(None),
         };
         if self.is_optional_column(column)? {
@@ -700,7 +735,9 @@ where
         let table_ident = self.table()?.table_snake_ident();
         let table_name = self.table_name()?;
         let max_length = self.parse_value(value, Some(self.workspace.usize()))?.0;
-        let violated = if let Some(empty) = tests_emptiness(op, value) {
+        let violated = if let Some(empty) =
+            small_usize_literal(&max_length).and_then(|bound| tests_emptiness(comparison, bound))
+        {
             self.emptiness_operand(func, !empty)?.operand()
         } else {
             quote! { #column_ident.chars().count() #violation #max_length }
@@ -723,15 +760,15 @@ where
         &self,
         left: &str,
         right: &str,
-        op: &BinaryOperator,
+        comparison: Comparison,
     ) -> Result<Option<Check>, Error> {
-        let (violation, constructor) = match op {
-            BinaryOperator::NotEq => (quote! { == }, quote! { equal }),
-            BinaryOperator::LtEq => (quote! { > }, quote! { smaller_than }),
-            BinaryOperator::Lt => (quote! { >= }, quote! { strictly_smaller_than }),
-            BinaryOperator::Gt => (quote! { <= }, quote! { strictly_greater_than }),
-            BinaryOperator::GtEq => (quote! { < }, quote! { greater_than }),
-            _ => return Ok(None),
+        let (violation, constructor) = match comparison {
+            Comparison::NotEq => (quote! { == }, quote! { equal }),
+            Comparison::LtEq => (quote! { > }, quote! { smaller_than }),
+            Comparison::Lt => (quote! { >= }, quote! { strictly_smaller_than }),
+            Comparison::Gt => (quote! { <= }, quote! { strictly_greater_than }),
+            Comparison::GtEq => (quote! { < }, quote! { greater_than }),
+            Comparison::Eq => return Ok(None),
         };
         let left_column = self.column(left)?;
         let right_column = self.column(right)?;
@@ -780,7 +817,7 @@ where
         &self,
         ident: &str,
         value: &Value,
-        op: &BinaryOperator,
+        comparison: Comparison,
     ) -> Result<Option<Check>, Error> {
         let column = self.column(ident)?;
         if self.is_optional_column(column)? {
@@ -789,7 +826,7 @@ where
         let column_ident = column.column_snake_ident();
         let table_ident = self.table()?.table_snake_ident();
         let table_name = self.table_name()?;
-        if *op == BinaryOperator::NotEq {
+        if comparison == Comparison::NotEq {
             if !column.data_type(self.database).is_textual(self.database)
                 || *value != Value::SingleQuotedString(String::new())
             {
@@ -809,12 +846,12 @@ where
         if !column_type.is_numeric() {
             return Ok(None);
         }
-        let (violation, constructor) = match op {
-            BinaryOperator::LtEq => (quote! { > }, quote! { smaller_than_value }),
-            BinaryOperator::Lt => (quote! { >= }, quote! { strictly_smaller_than_value }),
-            BinaryOperator::Gt => (quote! { <= }, quote! { strictly_greater_than_value }),
-            BinaryOperator::GtEq => (quote! { < }, quote! { greater_than_value }),
-            _ => return Ok(None),
+        let (violation, constructor) = match comparison {
+            Comparison::LtEq => (quote! { > }, quote! { smaller_than_value }),
+            Comparison::Lt => (quote! { >= }, quote! { strictly_smaller_than_value }),
+            Comparison::Gt => (quote! { <= }, quote! { strictly_greater_than_value }),
+            Comparison::GtEq => (quote! { < }, quote! { greater_than_value }),
+            Comparison::Eq | Comparison::NotEq => return Ok(None),
         };
         let column_value = self.parse_value(value, Some(column_type))?.0;
         let float_value = self.parse_value(value, Some(self.workspace.f64()))?.0;
@@ -1182,8 +1219,8 @@ where
                     let inner = self.operand(inner, None)?;
                     return Ok(if holds_when_true { inner } else { Self::not(inner) });
                 }
-                if comparison_operator(op).is_some() {
-                    return self.comparison(left, op, right);
+                if let Some(comparison) = Comparison::of(op) {
+                    return self.comparison(left, comparison, right);
                 }
                 if let Some((now, interval, subtracted)) = now_shift(expr) {
                     return self.shifted_now_operand(now, interval, subtracted, type_hint);
@@ -1202,22 +1239,22 @@ where
         }
     }
 
-    /// Translates the comparison of two expressions with the SQL comparison
-    /// operator, NULL when either is NULL, comparing a `String` computed by
-    /// a function as `&str`.
+    /// Translates the comparison of two expressions, NULL when either is
+    /// NULL, comparing a `String` computed by a function as `&str`.
     fn comparison(
         &self,
         left: &Expr,
-        op: &BinaryOperator,
+        comparison: Comparison,
         right: &Expr,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        if let Some((length, empty)) = emptiness_comparison(left, op, right) {
+        let (left_operand, right_operand) = self.operand_pair(left, right, None)?;
+        if let Some((length, empty)) =
+            Self::emptiness_comparison(left, &left_operand, comparison, right, &right_operand)
+        {
             return self.emptiness_operand(length, empty);
         }
-        let Some(operator) = comparison_operator(op) else {
-            return Err(self.unsupported(UnsupportedCheck::Operator(op.to_string())));
-        };
-        let (left, right) = self.operand_pair(left, right, None)?;
+        let operator = comparison.operator();
+        let (left, right) = (left_operand, right_operand);
         let owned_left = left.ty.is_string() && !left.by_reference;
         let owned_right = right.ty.is_string() && !right.by_reference;
         Ok(Self::lift(left, right, self.workspace.bool(), |left, right| {
@@ -1273,32 +1310,32 @@ where
             BinaryOperator::NotEq => false,
             _ => return Err(self.unsupported(UnsupportedCheck::Operator(op.to_string()))),
         };
-        let (operator, junction) = if equal == negated {
-            (BinaryOperator::NotEq, BinaryOperator::Or)
+        let (member_comparison, junction) = if equal == negated {
+            (Comparison::NotEq, BinaryOperator::Or)
         } else {
-            (BinaryOperator::Eq, BinaryOperator::And)
+            (Comparison::Eq, BinaryOperator::And)
         };
         let unsupported = || self.unsupported(UnsupportedCheck::Expression(comparison.to_string()));
         if left.len() != right.len() {
             return Err(unsupported());
         }
-        self.joined_comparisons(left.iter().zip(right), &operator, &junction, unsupported)
+        self.joined_comparisons(left.iter().zip(right), member_comparison, &junction, unsupported)
     }
 
-    /// Joins with `junction` the comparisons with `operator` of each pair of
-    /// expressions, returning the `empty` error when there is no pair.
+    /// Joins with `junction` the comparisons of each pair of expressions,
+    /// returning the `empty` error when there is no pair.
     fn joined_comparisons<'expr>(
         &self,
         mut pairs: impl Iterator<Item = (&'expr Expr, &'expr Expr)>,
-        operator: &BinaryOperator,
+        comparison: Comparison,
         junction: &BinaryOperator,
         empty: impl FnOnce() -> Error,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
         let (first_left, first_right) = pairs.next().ok_or_else(empty)?;
-        let mut translated = self.comparison(first_left, operator, first_right)?;
+        let mut translated = self.comparison(first_left, comparison, first_right)?;
         for (left, right) in pairs {
-            let comparison = self.comparison(left, operator, right)?;
-            translated = self.logical(junction, translated, comparison)?;
+            let pair = self.comparison(left, comparison, right)?;
+            translated = self.logical(junction, translated, pair)?;
         }
         Ok(translated)
     }
@@ -1312,14 +1349,14 @@ where
         list: &[Expr],
         negated: bool,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        let (operator, junction) = if negated {
-            (BinaryOperator::NotEq, BinaryOperator::And)
+        let (comparison, junction) = if negated {
+            (Comparison::NotEq, BinaryOperator::And)
         } else {
-            (BinaryOperator::Eq, BinaryOperator::Or)
+            (Comparison::Eq, BinaryOperator::Or)
         };
         self.joined_comparisons(
             list.iter().map(|item| (needle, item)),
-            &operator,
+            comparison,
             &junction,
             || self.unsupported(UnsupportedCheck::Expression(format!("{needle} IN ()"))),
         )
@@ -1336,13 +1373,13 @@ where
         high: &Expr,
         negated: bool,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        let (low_operator, high_operator, junction) = if negated {
-            (BinaryOperator::Lt, BinaryOperator::Gt, BinaryOperator::Or)
+        let (low_comparison, high_comparison, junction) = if negated {
+            (Comparison::Lt, Comparison::Gt, BinaryOperator::Or)
         } else {
-            (BinaryOperator::GtEq, BinaryOperator::LtEq, BinaryOperator::And)
+            (Comparison::GtEq, Comparison::LtEq, BinaryOperator::And)
         };
-        let low = self.comparison(value, &low_operator, low)?;
-        let high = self.comparison(value, &high_operator, high)?;
+        let low = self.comparison(value, low_comparison, low)?;
+        let high = self.comparison(value, high_comparison, high)?;
         self.logical(&junction, low, high)
     }
 
