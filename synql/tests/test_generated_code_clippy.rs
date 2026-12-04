@@ -155,6 +155,25 @@ CREATE TABLE events (
 }
 
 #[test]
+fn lengths_bounded_by_zero_or_one_read_is_empty() {
+    assert_clippy_accepts(
+        "
+CREATE TABLE device_enrolments (
+    id BYTEA PRIMARY KEY,
+    public_key BYTEA NOT NULL CHECK (octet_length(public_key) BETWEEN 1 AND 4096),
+    name TEXT NOT NULL CHECK (length(name) > 0),
+    alias TEXT CHECK (1 <= length(alias)),
+    blank TEXT NOT NULL CHECK (octet_length(blank) <= 0) CHECK (length(blank) < 1),
+    seal BYTEA NOT NULL,
+    note TEXT,
+    trusted BOOLEAN NOT NULL,
+    CHECK (octet_length(seal) IN (0, 8) OR trusted),
+    CHECK (octet_length(seal) <> 0 OR octet_length(note) NOT BETWEEN 1 AND 3)
+);",
+    );
+}
+
+#[test]
 fn comparisons_with_boolean_literals_read_the_boolean() {
     assert_clippy_accepts(
         "

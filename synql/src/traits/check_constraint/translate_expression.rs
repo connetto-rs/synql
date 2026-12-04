@@ -302,6 +302,51 @@ fn comparison_operator(op: &BinaryOperator) -> Option<TokenStream> {
     })
 }
 
+/// Splits a comparison of a call to `length` or `octet_length` with the
+/// integer literal 0 or 1 into the call and whether the comparison is TRUE
+/// exactly when the measured value is empty or exactly when it is not.
+fn emptiness_comparison<'expr>(
+    left: &'expr Expr,
+    op: &BinaryOperator,
+    right: &'expr Expr,
+) -> Option<(&'expr Function, bool)> {
+    let inverted;
+    let (length, op, bound) = match (strip_nesting(left), strip_nesting(right)) {
+        (Expr::Function(length), Expr::Value(ValueWithSpan { value: bound, .. })) => {
+            (length, op, bound)
+        }
+        (Expr::Value(ValueWithSpan { value: bound, .. }), Expr::Function(length)) => {
+            inverted = invert_operator(op)?;
+            (length, &inverted, bound)
+        }
+        _ => return None,
+    };
+    if !is_call_to(length, "length") && !is_call_to(length, "octet_length") {
+        return None;
+    }
+    Some((length, tests_emptiness(op, bound)?))
+}
+
+/// Returns `Some(true)` when `length <op> bound` is TRUE exactly when the
+/// length is 0 and `Some(false)` when it is TRUE exactly when the length is
+/// not 0, the bounds Rust writes through `is_empty`.
+fn tests_emptiness(op: &BinaryOperator, bound: &Value) -> Option<bool> {
+    let Value::Number(bound, _) = bound else {
+        return None;
+    };
+    match (op, bound.parse::<u8>().ok()?) {
+        (BinaryOperator::Eq | BinaryOperator::LtEq, 0) | (BinaryOperator::Lt, 1) => Some(true),
+        (BinaryOperator::NotEq | BinaryOperator::Gt, 0) | (BinaryOperator::GtEq, 1) => Some(false),
+        _ => None,
+    }
+}
+
+/// Returns whether the SQL length function, `length` or `octet_length`,
+/// measures a value of the type.
+fn measures(length: &Function, ty: &ExternalTypeRef<'_>) -> bool {
+    ty.is_string() || (is_call_to(length, "octet_length") && ty.is_byte_vector())
+}
+
 /// Splits `=` or `<>` between an expression and a boolean literal into the
 /// expression and whether the comparison is TRUE when the expression is.
 fn boolean_literal_comparison<'expr>(
@@ -530,6 +575,9 @@ where
         op: &BinaryOperator,
         right: &Expr,
     ) -> Result<Option<TokenStream>, Error> {
+        if let Some((length, empty)) = emptiness_comparison(left, op, right) {
+            return Ok(Some(self.emptiness_operand(length, !empty)?.operand()));
+        }
         let (opposite, violated_ordering) = match op {
             BinaryOperator::Eq => (quote! { != }, None),
             BinaryOperator::NotEq => (quote! { == }, None),
@@ -652,8 +700,13 @@ where
         let table_ident = self.table()?.table_snake_ident();
         let table_name = self.table_name()?;
         let max_length = self.parse_value(value, Some(self.workspace.usize()))?.0;
+        let violated = if let Some(empty) = tests_emptiness(op, value) {
+            self.emptiness_operand(func, !empty)?.operand()
+        } else {
+            quote! { #column_ident.chars().count() #violation #max_length }
+        };
         Ok(Some(Check::Guard {
-            violated: quote! { #column_ident.chars().count() #violation #max_length },
+            violated,
             error: quote! {
                 ::validation_errors::ValidationError::exceeds_max_length(
                     #table_name,
@@ -1065,7 +1118,7 @@ where
             Expr::Function(function) if is_call_to(function, "length") => {
                 self.unary_builtin_operand(
                     function,
-                    ExternalTypeRef::is_string,
+                    |ty| measures(function, ty),
                     self.workspace.usize(),
                     |text| quote! { #text.chars().count() },
                 )
@@ -1073,7 +1126,7 @@ where
             Expr::Function(function) if is_call_to(function, "octet_length") => {
                 self.unary_builtin_operand(
                     function,
-                    |ty| ty.is_string() || ty.is_byte_vector(),
+                    |ty| measures(function, ty),
                     self.workspace.usize(),
                     |value| quote! { #value.len() },
                 )
@@ -1129,8 +1182,8 @@ where
                     let inner = self.operand(inner, None)?;
                     return Ok(if holds_when_true { inner } else { Self::not(inner) });
                 }
-                if let Some(operator) = comparison_operator(op) {
-                    return self.comparison(left, &operator, right);
+                if comparison_operator(op).is_some() {
+                    return self.comparison(left, op, right);
                 }
                 if let Some((now, interval, subtracted)) = now_shift(expr) {
                     return self.shifted_now_operand(now, interval, subtracted, type_hint);
@@ -1149,15 +1202,21 @@ where
         }
     }
 
-    /// Translates the comparison of two expressions with the Rust comparison
+    /// Translates the comparison of two expressions with the SQL comparison
     /// operator, NULL when either is NULL, comparing a `String` computed by
     /// a function as `&str`.
     fn comparison(
         &self,
         left: &Expr,
-        operator: &TokenStream,
+        op: &BinaryOperator,
         right: &Expr,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        if let Some((length, empty)) = emptiness_comparison(left, op, right) {
+            return self.emptiness_operand(length, empty);
+        }
+        let Some(operator) = comparison_operator(op) else {
+            return Err(self.unsupported(UnsupportedCheck::Operator(op.to_string())));
+        };
         let (left, right) = self.operand_pair(left, right, None)?;
         let owned_left = left.ty.is_string() && !left.by_reference;
         let owned_right = right.ty.is_string() && !right.by_reference;
@@ -1215,9 +1274,9 @@ where
             _ => return Err(self.unsupported(UnsupportedCheck::Operator(op.to_string()))),
         };
         let (operator, junction) = if equal == negated {
-            (quote! { != }, BinaryOperator::Or)
+            (BinaryOperator::NotEq, BinaryOperator::Or)
         } else {
-            (quote! { == }, BinaryOperator::And)
+            (BinaryOperator::Eq, BinaryOperator::And)
         };
         let unsupported = || self.unsupported(UnsupportedCheck::Expression(comparison.to_string()));
         if left.len() != right.len() {
@@ -1231,7 +1290,7 @@ where
     fn joined_comparisons<'expr>(
         &self,
         mut pairs: impl Iterator<Item = (&'expr Expr, &'expr Expr)>,
-        operator: &TokenStream,
+        operator: &BinaryOperator,
         junction: &BinaryOperator,
         empty: impl FnOnce() -> Error,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
@@ -1254,9 +1313,9 @@ where
         negated: bool,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
         let (operator, junction) = if negated {
-            (quote! { != }, BinaryOperator::And)
+            (BinaryOperator::NotEq, BinaryOperator::And)
         } else {
-            (quote! { == }, BinaryOperator::Or)
+            (BinaryOperator::Eq, BinaryOperator::Or)
         };
         self.joined_comparisons(
             list.iter().map(|item| (needle, item)),
@@ -1278,9 +1337,9 @@ where
         negated: bool,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
         let (low_operator, high_operator, junction) = if negated {
-            (quote! { < }, quote! { > }, BinaryOperator::Or)
+            (BinaryOperator::Lt, BinaryOperator::Gt, BinaryOperator::Or)
         } else {
-            (quote! { >= }, quote! { <= }, BinaryOperator::And)
+            (BinaryOperator::GtEq, BinaryOperator::LtEq, BinaryOperator::And)
         };
         let low = self.comparison(value, &low_operator, low)?;
         let high = self.comparison(value, &high_operator, high)?;
@@ -1499,15 +1558,12 @@ where
         self.unsupported(UnsupportedCheck::Expression(pattern.to_string()))
     }
 
-    /// Translates a call to a built-in function of one argument that
-    /// `accepts` the argument's type, applying `apply` to the argument's
-    /// value, NULL when the argument is NULL.
-    fn unary_builtin_operand(
+    /// Translates the argument of a call to a built-in function of one
+    /// argument that `accepts` the argument's type.
+    fn builtin_argument(
         &self,
         function: &Function,
         accepts: impl Fn(&ExternalTypeRef<'workspace>) -> bool,
-        ty: ExternalTypeRef<'workspace>,
-        apply: impl Fn(&TokenStream) -> TokenStream,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
         let unsupported = || self.unsupported(UnsupportedCheck::FunctionCall(function.to_string()));
         let [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))] = call_arguments(function)
@@ -1518,6 +1574,20 @@ where
         if !accepts(&argument.ty) {
             return Err(unsupported());
         }
+        Ok(argument)
+    }
+
+    /// Translates a call to a built-in function of one argument that
+    /// `accepts` the argument's type, applying `apply` to the argument's
+    /// value, NULL when the argument is NULL.
+    fn unary_builtin_operand(
+        &self,
+        function: &Function,
+        accepts: impl Fn(&ExternalTypeRef<'workspace>) -> bool,
+        ty: ExternalTypeRef<'workspace>,
+        apply: impl Fn(&TokenStream) -> TokenStream,
+    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let argument = self.builtin_argument(function, accepts)?;
         let receiver = argument.receiver();
         let tokens = if argument.nullable {
             let applied = apply(&quote! { value });
@@ -1532,6 +1602,34 @@ where
             by_reference: false,
             borrowed: None,
             ty,
+            columns: argument.columns,
+        })
+    }
+
+    /// Translates whether the value the call measures is empty, when
+    /// `empty`, or not empty, NULL when the value is NULL.
+    fn emptiness_operand(
+        &self,
+        length: &Function,
+        empty: bool,
+    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let argument = self.builtin_argument(length, |ty| measures(length, ty))?;
+        let receiver = argument.receiver();
+        let negation = (!empty).then(|| quote! { ! });
+        let (tokens, binding) = if argument.nullable {
+            (quote! { #receiver.map(|value| #negation value.is_empty()) }, Binding::Postfix)
+        } else if empty {
+            (quote! { #receiver.is_empty() }, Binding::Postfix)
+        } else {
+            (quote! { !#receiver.is_empty() }, Binding::Prefix)
+        };
+        Ok(Operand {
+            tokens,
+            binding,
+            nullable: argument.nullable,
+            by_reference: false,
+            borrowed: None,
+            ty: self.workspace.bool(),
             columns: argument.columns,
         })
     }

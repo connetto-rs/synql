@@ -131,6 +131,19 @@ CREATE TABLE digests (
     CHECK (octet_length(digest) = 4 OR trusted),
     CHECK (octet_length(note) <= 4 OR trusted)
 );
+CREATE TABLE enrolments (
+    id INT PRIMARY KEY,
+    public_key BYTEA NOT NULL CHECK (octet_length(public_key) BETWEEN 1 AND 4096),
+    name TEXT NOT NULL CHECK (length(name) > 0),
+    alias TEXT CHECK (0 < length(alias)),
+    blank TEXT NOT NULL CHECK (octet_length(blank) <= 0),
+    void TEXT CHECK (length(void) < 1),
+    seal BYTEA,
+    note TEXT,
+    trusted BOOLEAN NOT NULL,
+    CHECK (octet_length(seal) = 0 OR trusted),
+    CHECK (octet_length(note) NOT BETWEEN 1 AND 3 OR trusted)
+);
 CREATE TABLE tiers (
     id INT PRIMARY KEY,
     tier INT CHECK (tier IN (1, 2)),
@@ -360,6 +373,7 @@ synql-check-translation-tallies.workspace = true
 synql-check-translation-contacts.workspace = true
 synql-check-translation-patterns.workspace = true
 synql-check-translation-digests.workspace = true
+synql-check-translation-enrolments.workspace = true
 synql-check-translation-tiers.workspace = true
 synql-check-translation-stamps.workspace = true
 synql-check-translation-leases.workspace = true
@@ -980,6 +994,50 @@ fn octet_length_counts_bytes() {
     assert!(validate(None, Some("éé"), false).is_ok());
     assert!(is_check_violation(validate(None, Some("ééé"), false)));
     assert!(validate(None, Some("abcde"), true).is_ok());
+}
+
+#[test]
+fn lengths_bounded_by_zero_or_one_test_emptiness() {
+    use synql_check_translation_enrolments::enrolments;
+    type Enrolments = <enrolments::table as TableExt>::NewValues;
+    let exceeds_max_length = |result: Result<(), ValidationError>| {
+        matches!(result, Err(error) if matches!(error.kind(), ValidationErrorKind::MustNotExceedMaxLength(..)))
+    };
+    let public_key =
+        |key: Vec<u8>| <Enrolments as ValidateColumn<enrolments::public_key>>::validate_column(&key);
+    assert!(public_key(vec![7]).is_ok());
+    assert!(public_key(vec![7; 4096]).is_ok());
+    assert!(is_check_violation(public_key(Vec::new())));
+    assert!(is_check_violation(public_key(vec![7; 4097])));
+    let text = |validate: fn(&String) -> Result<(), ValidationError>, text: &str| validate(&text.to_owned());
+    let name = <Enrolments as ValidateColumn<enrolments::name>>::validate_column;
+    assert!(text(name, "é").is_ok());
+    assert!(is_check_violation(text(name, "")));
+    let alias = <Enrolments as ValidateColumn<enrolments::alias>>::validate_column;
+    assert!(text(alias, "é").is_ok());
+    assert!(is_check_violation(text(alias, "")));
+    let blank = <Enrolments as ValidateColumn<enrolments::blank>>::validate_column;
+    assert!(text(blank, "").is_ok());
+    assert!(is_check_violation(text(blank, "é")));
+    let void = <Enrolments as ValidateColumn<enrolments::void>>::validate_column;
+    assert!(text(void, "").is_ok());
+    assert!(exceeds_max_length(text(void, "é")));
+
+    let validate = |seal: Option<Vec<u8>>, note: Option<&str>, trusted: bool| {
+        let mut values = enrolments::table::empty_new_values();
+        SetColumn::<enrolments::seal>::set_column(&mut values, seal);
+        SetColumn::<enrolments::note>::set_column(&mut values, note.map(str::to_owned));
+        SetColumn::<enrolments::trusted>::set_column(&mut values, trusted);
+        ValidateRecord::<enrolments::table>::validate_record(&values)
+    };
+    assert!(validate(None, None, false).is_ok());
+    assert!(validate(Some(Vec::new()), None, false).is_ok());
+    assert!(is_check_violation(validate(Some(vec![1]), None, false)));
+    assert!(validate(Some(vec![1]), None, true).is_ok());
+    assert!(validate(None, Some(""), false).is_ok());
+    assert!(is_check_violation(validate(None, Some("é"), false)));
+    assert!(validate(None, Some("éé"), false).is_ok());
+    assert!(validate(None, Some("ab"), true).is_ok());
 }
 
 /// Returns the current time shifted by the milliseconds.
