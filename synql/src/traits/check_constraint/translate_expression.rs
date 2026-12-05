@@ -1686,6 +1686,7 @@ where
             null_treatment,
             over,
             within_group,
+            keep,
         } = function;
         let has_argument_clauses = matches!(
             args,
@@ -1699,6 +1700,7 @@ where
             || null_treatment.is_some()
             || over.is_some()
             || !within_group.is_empty()
+            || keep.is_some()
         {
             return Err(self.unsupported(UnsupportedCheck::FunctionCall(function.to_string())));
         }
