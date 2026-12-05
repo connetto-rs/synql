@@ -2,7 +2,7 @@
 //! generation with an error naming the construct.
 
 use sql_traits::prelude::*;
-use sqlparser::dialect::PostgreSqlDialect;
+use sqlparser::dialect::{Dialect, GenericDialect, PostgreSqlDialect};
 use synql::prelude::*;
 
 const FUNCTIONS: &str = "
@@ -14,8 +14,14 @@ CREATE FUNCTION has_prefix(TEXT, TEXT DEFAULT '') RETURNS BOOLEAN AS 'SELECT sta
 
 /// Generates a workspace for the table and returns the generation error.
 fn generation_error(table: &str) -> Error {
-    let db = ParserDB::parse::<PostgreSqlDialect>(&format!("{FUNCTIONS}{table}"))
-        .expect("Unable to parse the schema");
+    generation_error_in::<PostgreSqlDialect>(table)
+}
+
+/// Generates a workspace for the table parsed in the dialect `D` and returns
+/// the generation error.
+fn generation_error_in<D: Dialect + Default>(table: &str) -> Error {
+    let db =
+        ParserDB::parse::<D>(&format!("{FUNCTIONS}{table}")).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let checks = ExternalCrate::new("checks")
         .expect("A valid crate name")
@@ -394,6 +400,12 @@ fn validation_functions_need_plain_mapped_calls() {
             "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK (is_lowercase_relation(name)));"
         ),
         UnsupportedCheck::FunctionArgumentType { function, index: 0 } if function == "is_lowercase_relation"
+    ));
+    assert!(matches!(
+        generation_error_in::<GenericDialect>(
+            "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK (is_shorter(name, name) KEEP (DENSE_RANK FIRST ORDER BY name)));"
+        ),
+        Error::UnsupportedCheckConstraint { reason: UnsupportedCheck::FunctionCall(_), .. }
     ));
 }
 
