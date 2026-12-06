@@ -1184,6 +1184,11 @@ where
                     |text| quote! { #text.to_uppercase() },
                 )
             }
+            Expr::Function(function)
+                if is_call_to(function, "jsonb_typeof") || is_call_to(function, "json_typeof") =>
+            {
+                self.json_typeof_operand(function)
+            }
             Expr::Function(function) if is_now(expr) => self.now_operand(function, type_hint),
             Expr::Function(function) => self.function_operand(function),
             Expr::BinaryOp {
@@ -1639,6 +1644,43 @@ where
             by_reference: false,
             borrowed: None,
             ty,
+            columns: argument.columns,
+        })
+    }
+
+    /// Translates `jsonb_typeof` or `json_typeof` into the name PostgreSQL
+    /// gives the kind of the JSON value, NULL when the value is NULL.
+    fn json_typeof_operand(
+        &self,
+        function: &Function,
+    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let argument = self.builtin_argument(function, ExternalTypeRef::is_json_value)?;
+        let kind = |value: &TokenStream| {
+            quote! {
+                match #value {
+                    ::serde_json::Value::Null => "null",
+                    ::serde_json::Value::Bool(_) => "boolean",
+                    ::serde_json::Value::Number(_) => "number",
+                    ::serde_json::Value::String(_) => "string",
+                    ::serde_json::Value::Array(_) => "array",
+                    ::serde_json::Value::Object(_) => "object",
+                }
+            }
+        };
+        let (tokens, binding) = if argument.nullable {
+            let receiver = argument.receiver();
+            let kind = kind(&quote! { value });
+            (quote! { #receiver.map(|value| #kind) }, Binding::Postfix)
+        } else {
+            (kind(&argument.reference()), Binding::Loose)
+        };
+        Ok(Operand {
+            tokens,
+            binding,
+            nullable: argument.nullable,
+            by_reference: true,
+            borrowed: None,
+            ty: self.workspace.string(),
             columns: argument.columns,
         })
     }

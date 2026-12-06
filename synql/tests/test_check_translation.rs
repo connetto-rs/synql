@@ -92,9 +92,11 @@ CREATE TABLE deadlines (
 );
 CREATE TABLE docs (
     id INT PRIMARY KEY,
-    body JSONB,
-    meta JSONB NOT NULL,
-    CHECK (body IS NOT NULL OR meta = meta)
+    body JSONB CHECK (jsonb_typeof(body) = 'object'),
+    meta JSONB NOT NULL CHECK (jsonb_typeof(meta) IN ('array', 'number', 'boolean', 'null')),
+    raw JSON,
+    CHECK (body IS NOT NULL OR meta = meta),
+    CHECK (json_typeof(raw) <> 'string' OR jsonb_typeof(meta) = 'array')
 );
 CREATE SCHEMA rules;
 CREATE FUNCTION rules.is_even(INT) RETURNS BOOLEAN AS 'SELECT $1 % 2 = 0' LANGUAGE SQL;
@@ -405,6 +407,7 @@ synql-check-translation-syntaxes.workspace = true
 synql-check-translation-similars.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
+serde_json.workspace = true
 "#;
 
 const ASSERTIONS_TEST: &str = r#"//! Assertions over the generated validation code.
@@ -985,6 +988,37 @@ fn text_functions_follow_three_valued_logic() {
     assert!(is_check_violation(validate(None, Some("Xavier"), false)));
     assert!(is_check_violation(validate(None, Some("yves"), false)));
     assert!(validate(None, Some("Yves"), true).is_ok());
+}
+
+#[test]
+fn json_typeof_names_the_kind_of_value_as_postgresql_does() {
+    use serde_json::{Value, json};
+    use synql_check_translation_docs::docs;
+    type Docs = <docs::table as TableExt>::NewValues;
+    let body = |value: Value| <Docs as ValidateColumn<docs::body>>::validate_column(&value);
+    let meta = |value: Value| <Docs as ValidateColumn<docs::meta>>::validate_column(&value);
+    assert!(body(json!({ "a": 1 })).is_ok());
+    assert!(is_check_violation(body(json!([{}]))));
+    assert!(is_check_violation(body(json!("object"))));
+    assert!(is_check_violation(body(Value::Null)));
+    assert!(meta(json!([])).is_ok());
+    assert!(meta(json!(1.5)).is_ok());
+    assert!(meta(json!(false)).is_ok());
+    assert!(meta(Value::Null).is_ok());
+    assert!(is_check_violation(meta(json!({}))));
+    assert!(is_check_violation(meta(json!("array"))));
+
+    let validate = |body: Option<Value>, meta: Value, raw: Option<Value>| {
+        let mut values = docs::table::empty_new_values();
+        SetColumn::<docs::body>::set_column(&mut values, body);
+        SetColumn::<docs::meta>::set_column(&mut values, meta);
+        SetColumn::<docs::raw>::set_column(&mut values, raw);
+        ValidateRecord::<docs::table>::validate_record(&values)
+    };
+    assert!(validate(None, json!(1), None).is_ok());
+    assert!(validate(Some(json!({})), json!(1), Some(json!(2))).is_ok());
+    assert!(validate(None, json!([]), Some(json!("text"))).is_ok());
+    assert!(is_check_violation(validate(None, json!(1), Some(json!("text")))));
 }
 
 #[test]

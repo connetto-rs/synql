@@ -116,6 +116,12 @@ impl<'workspace> ExternalTypeRef<'workspace> {
         self.crate_name() == "rosetta-uuid"
     }
 
+    /// Returns whether the type is a `serde_json::Value`.
+    #[must_use]
+    pub fn is_json_value(&self) -> bool {
+        self.crate_name() == "serde_json"
+    }
+
     /// Returns whether the type is a Rust enum standing for a PostgreSQL enum
     /// type.
     #[must_use]
