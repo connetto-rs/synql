@@ -102,9 +102,31 @@ fn numbers_need_a_typed_operand() {
     ));
     assert!(matches!(
         unsupported_reason(
-            "CREATE TABLE t (id INT PRIMARY KEY, a INT, b BIGINT, CHECK (a + 1 < b));"
+            "CREATE TABLE t (id INT PRIMARY KEY, a INT, b BIGINT, CHECK (a + b < 1));"
         ),
         UnsupportedCheck::MixedTypes { left, right } if left == "i32" && right == "i64"
+    ));
+}
+
+#[test]
+fn only_integers_compare_across_types() {
+    assert!(matches!(
+        unsupported_reason(
+            "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, ratio DOUBLE PRECISION, CHECK (length(name) <= ratio));"
+        ),
+        UnsupportedCheck::MixedTypes { left, right } if left == "usize" && right == "f64"
+    ));
+    assert!(matches!(
+        unsupported_reason(
+            "CREATE TABLE t (id INT PRIMARY KEY, a INT NOT NULL, ratio DOUBLE PRECISION NOT NULL, CHECK (a <= ratio));"
+        ),
+        UnsupportedCheck::MixedTypes { left, right } if left == "i32" && right == "f64"
+    ));
+    assert!(matches!(
+        unsupported_reason(
+            "CREATE TABLE t (id INT PRIMARY KEY, o OID NOT NULL, a INT NOT NULL, CHECK (o < a));"
+        ),
+        UnsupportedCheck::MixedTypes { left, right } if left == "u32" && right == "i32"
     ));
 }
 

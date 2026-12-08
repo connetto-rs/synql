@@ -259,13 +259,47 @@ fn duration(microseconds: u64) -> TokenStream {
     quote! { ::core::time::Duration::#constructor(#amount) }
 }
 
-/// Returns the operand of a comparison, borrowing an owned `String` as a
-/// `&str`, since Rust orders a `String` only against another `String`.
-fn comparable(tokens: &TokenStream, owned_string: bool) -> TokenStream {
-    if owned_string {
-        quote! { #tokens.as_str() }
-    } else {
-        tokens.clone()
+/// How a comparison reads the value of one of its operands.
+#[derive(Clone, Copy)]
+enum Reading {
+    /// The value as it is.
+    Direct,
+    /// An owned `String` borrowed as a `&str`, since Rust orders a `String`
+    /// only against another `String`.
+    Borrowed,
+    /// An `i16`, `i32` or `i64` converted into an `i128`.
+    Widened,
+    /// A `usize` converted into an `i128`, saturating at `i128::MAX`, which
+    /// exceeds every value it is compared with as such a `usize` would.
+    Saturated,
+}
+
+impl Reading {
+    /// Returns how a comparison with a value of the same type reads the
+    /// operand.
+    fn of<DB: DatabaseLike>(operand: &Operand<'_, '_, DB>) -> Self {
+        if operand.ty.is_string() && !operand.by_reference { Self::Borrowed } else { Self::Direct }
+    }
+
+    /// Returns how a comparison with an integer of another type reads an
+    /// integer of the type, which PostgreSQL compares by value, or `None`
+    /// for a type that is neither a PostgreSQL integer nor a length.
+    fn widening(ty: ExternalTypeRef<'_>) -> Option<Self> {
+        match type_name(ty).as_str() {
+            "i16" | "i32" | "i64" => Some(Self::Widened),
+            "usize" => Some(Self::Saturated),
+            _ => None,
+        }
+    }
+
+    /// Returns the tokens reading the value of the expression.
+    fn read(self, tokens: TokenStream) -> TokenStream {
+        match self {
+            Self::Direct => tokens,
+            Self::Borrowed => quote! { #tokens.as_str() },
+            Self::Widened => quote! { i128::from(#tokens) },
+            Self::Saturated => quote! { i128::try_from(#tokens).unwrap_or(i128::MAX) },
+        }
     }
 }
 
@@ -591,6 +625,7 @@ where
         right: &Expr,
     ) -> Result<TokenStream, Error> {
         let (left_operand, right_operand) = self.operand_pair(left, right, None)?;
+        let (left_reading, right_reading) = self.readings(&left_operand, &right_operand)?;
         if let Some((length, empty)) =
             Self::emptiness_comparison(left, &left_operand, comparison, right, &right_operand)
         {
@@ -614,10 +649,8 @@ where
                 }
             }
             _ => {
-                let left_tokens =
-                    comparable(&left.operand(), left.ty.is_string() && !left.by_reference);
-                let right_tokens =
-                    comparable(&right.operand(), right.ty.is_string() && !right.by_reference);
+                let left_tokens = left_reading.read(left.operand());
+                let right_tokens = right_reading.read(right.operand());
                 quote! { #left_tokens #opposite #right_tokens }
             }
         })
@@ -755,7 +788,7 @@ where
     }
 
     /// Maps a comparison between two columns to the dedicated error of its
-    /// operator.
+    /// operator, reading integers of different types by value.
     fn map_expr_to_double_field_error(
         &self,
         left: &str,
@@ -776,6 +809,21 @@ where
         let table_name = self.table_name()?;
         let left_ident = left_column.column_snake_ident();
         let right_ident = right_column.column_snake_ident();
+        let (left_type, right_type) =
+            (self.column_type(left_column)?, self.column_type(right_column)?);
+        let (left_value, right_value) = if left_type == right_type {
+            (quote! { #left_ident }, quote! { #right_ident })
+        } else {
+            let Some((left_reading, right_reading)) =
+                Reading::widening(left_type).zip(Reading::widening(right_type))
+            else {
+                return Ok(None);
+            };
+            (
+                left_reading.read(quote! { *#left_ident }),
+                right_reading.read(quote! { *#right_ident }),
+            )
+        };
         let comparison = match (
             self.is_optional_column(left_column)?,
             self.is_optional_column(right_column)?,
@@ -783,21 +831,21 @@ where
             (true, true) => {
                 quote! {
                     #left_ident.as_ref().is_some_and(|#left_ident|
-                        #right_ident.as_ref().is_some_and(|#right_ident| #left_ident #violation #right_ident)
+                        #right_ident.as_ref().is_some_and(|#right_ident| #left_value #violation #right_value)
                     )
                 }
             }
             (true, false) => {
                 quote! {
-                    #left_ident.as_ref().is_some_and(|#left_ident| #left_ident #violation #right_ident)
+                    #left_ident.as_ref().is_some_and(|#left_ident| #left_value #violation #right_value)
                 }
             }
             (false, true) => {
                 quote! {
-                    #right_ident.as_ref().is_some_and(|#right_ident| #left_ident #violation #right_ident)
+                    #right_ident.as_ref().is_some_and(|#right_ident| #left_value #violation #right_value)
                 }
             }
-            (false, false) => quote! { #left_ident #violation #right_ident },
+            (false, false) => quote! { #left_value #violation #right_value },
         };
         Ok(Some(Check::Guard {
             violated: comparison,
@@ -973,21 +1021,39 @@ where
         right: &Expr,
         type_hint: Option<ExternalTypeRef<'workspace>>,
     ) -> Result<(Operand<'workspace, 'db, DB>, Operand<'workspace, 'db, DB>), Error> {
-        let (left, right) = if takes_type_hint(left) && !takes_type_hint(right) {
+        if takes_type_hint(left) && !takes_type_hint(right) {
             let right = self.operand(right, type_hint)?;
-            (self.operand(left, Some(right.ty))?, right)
+            Ok((self.operand(left, Some(right.ty))?, right))
         } else {
             let left = self.operand(left, type_hint)?;
             let right = self.operand(right, Some(left.ty))?;
-            (left, right)
-        };
-        if left.ty != right.ty {
-            return Err(self.unsupported(UnsupportedCheck::MixedTypes {
-                left: type_name(left.ty),
-                right: type_name(right.ty),
-            }));
+            Ok((left, right))
         }
-        Ok((left, right))
+    }
+
+    /// Returns how a comparison reads each of its operands, which have one
+    /// type or are integers, which PostgreSQL compares by value whatever
+    /// their types.
+    fn readings(
+        &self,
+        left: &Operand<'workspace, 'db, DB>,
+        right: &Operand<'workspace, 'db, DB>,
+    ) -> Result<(Reading, Reading), Error> {
+        if left.ty == right.ty {
+            return Ok((Reading::of(left), Reading::of(right)));
+        }
+        Reading::widening(left.ty)
+            .zip(Reading::widening(right.ty))
+            .ok_or_else(|| self.mixed_types(left.ty, right.ty))
+    }
+
+    /// Returns the error reporting operands of types the operator cannot
+    /// combine.
+    fn mixed_types(&self, left: ExternalTypeRef<'_>, right: ExternalTypeRef<'_>) -> Error {
+        self.unsupported(UnsupportedCheck::MixedTypes {
+            left: type_name(left),
+            right: type_name(right),
+        })
     }
 
     /// Combines two operands, returning NULL when either is NULL.
@@ -995,18 +1061,18 @@ where
         left: Operand<'workspace, 'db, DB>,
         right: Operand<'workspace, 'db, DB>,
         ty: ExternalTypeRef<'workspace>,
-        combine: impl Fn(&TokenStream, &TokenStream) -> TokenStream,
+        combine: impl Fn(TokenStream, TokenStream) -> TokenStream,
     ) -> Operand<'workspace, 'db, DB> {
         let nullable = left.nullable || right.nullable;
         let (tokens, binding) = if nullable {
             let (left_option, right_option) = (left.as_option_receiver(), right.as_option());
-            let combined = combine(&quote! { left }, &quote! { right });
+            let combined = combine(quote! { left }, quote! { right });
             (
                 quote! { #left_option.zip(#right_option).map(|(left, right)| #combined) },
                 Binding::Postfix,
             )
         } else {
-            (combine(&left.operand(), &right.operand()), Binding::Loose)
+            (combine(left.operand(), right.operand()), Binding::Loose)
         };
         let mut columns = left.columns;
         columns.extend(right.columns);
@@ -1234,6 +1300,9 @@ where
                     return Err(self.unsupported(UnsupportedCheck::Operator(op.to_string())));
                 };
                 let (left, right) = self.operand_pair(left, right, type_hint)?;
+                if left.ty != right.ty {
+                    return Err(self.mixed_types(left.ty, right.ty));
+                }
                 if !left.ty.is_numeric() {
                     return Err(self.unsupported(UnsupportedCheck::Operator(op.to_string())));
                 }
@@ -1245,7 +1314,8 @@ where
     }
 
     /// Translates the comparison of two expressions, NULL when either is
-    /// NULL, comparing a `String` computed by a function as `&str`.
+    /// NULL, comparing a `String` computed by a function as `&str` and
+    /// integers of different types by value.
     fn comparison(
         &self,
         left: &Expr,
@@ -1253,18 +1323,16 @@ where
         right: &Expr,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
         let (left_operand, right_operand) = self.operand_pair(left, right, None)?;
+        let (left_reading, right_reading) = self.readings(&left_operand, &right_operand)?;
         if let Some((length, empty)) =
             Self::emptiness_comparison(left, &left_operand, comparison, right, &right_operand)
         {
             return self.emptiness_operand(length, empty);
         }
         let operator = comparison.operator();
-        let (left, right) = (left_operand, right_operand);
-        let owned_left = left.ty.is_string() && !left.by_reference;
-        let owned_right = right.ty.is_string() && !right.by_reference;
-        Ok(Self::lift(left, right, self.workspace.bool(), |left, right| {
-            let left = comparable(left, owned_left);
-            let right = comparable(right, owned_right);
+        Ok(Self::lift(left_operand, right_operand, self.workspace.bool(), |left, right| {
+            let left = left_reading.read(left);
+            let right = right_reading.read(right);
             quote! { #left #operator #right }
         }))
     }
@@ -1556,13 +1624,13 @@ where
         negated: bool,
     ) -> Operand<'workspace, 'db, DB> {
         let negation = negated.then(|| quote! { ! });
-        let owned = !text.by_reference;
+        let reading = Reading::of(&text);
         let matches = if text.nullable {
             let receiver = text.receiver();
-            let haystack = comparable(&quote! { text }, owned);
+            let haystack = reading.read(quote! { text });
             quote! { #receiver.map(|text| #negation PATTERN.is_match(#haystack)) }
         } else {
-            let haystack = comparable(&text.receiver(), owned);
+            let haystack = reading.read(text.receiver());
             quote! { #negation PATTERN.is_match(#haystack) }
         };
         let syntax = regex.as_str();
