@@ -178,6 +178,35 @@ CREATE TABLE device_enrolments (
 }
 
 #[test]
+fn integers_of_different_types_compare_by_value() {
+    assert_clippy_accepts(
+        "
+CREATE TABLE limits (
+    id INT PRIMARY KEY,
+    label TEXT NOT NULL,
+    label_cap INTEGER NOT NULL,
+    payload BYTEA NOT NULL,
+    payload_cap BIGINT,
+    note TEXT,
+    note_cap SMALLINT,
+    used INTEGER,
+    budget BIGINT NOT NULL,
+    spare BIGINT,
+    trusted BOOLEAN NOT NULL,
+    CHECK (length(label) <= label_cap),
+    CHECK (NOT (length(label)::INTEGER > label_cap)),
+    CHECK (label_cap >= length(label) OR trusted),
+    CHECK (octet_length(payload)::BIGINT <= payload_cap),
+    CHECK (length(note) BETWEEN note_cap AND label_cap),
+    CHECK (used <= budget),
+    CHECK (used < spare),
+    CHECK (budget > used),
+    CHECK (note_cap <> spare)
+);",
+    );
+}
+
+#[test]
 fn comparisons_with_boolean_literals_read_the_boolean() {
     assert_clippy_accepts(
         "

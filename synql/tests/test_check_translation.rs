@@ -305,6 +305,30 @@ CREATE TABLE annotations (
     trusted BOOLEAN NOT NULL,
     CHECK (note ~ '^@' OR trusted)
 );
+CREATE TABLE limits (
+    id INT PRIMARY KEY,
+    label TEXT NOT NULL,
+    label_cap INTEGER NOT NULL,
+    cast_label TEXT NOT NULL,
+    cast_label_cap INTEGER NOT NULL,
+    floor_label TEXT NOT NULL,
+    floor_cap INTEGER NOT NULL,
+    payload BYTEA NOT NULL,
+    payload_cap BIGINT NOT NULL,
+    cast_payload BYTEA NOT NULL,
+    cast_payload_cap BIGINT NOT NULL,
+    note TEXT,
+    note_cap SMALLINT,
+    used INTEGER NOT NULL,
+    budget BIGINT NOT NULL,
+    CHECK (length(label) <= label_cap),
+    CHECK (length(cast_label)::INTEGER <= cast_label_cap),
+    CHECK (floor_cap >= length(floor_label)),
+    CHECK (octet_length(payload) <= payload_cap),
+    CHECK (octet_length(cast_payload)::BIGINT <= cast_payload_cap),
+    CHECK (length(note) <= note_cap),
+    CHECK (used <= budget)
+);
 ";
 
 const CHECKS_MANIFEST: &str = r#"[package]
@@ -405,6 +429,7 @@ synql-check-translation-expressions.workspace = true
 synql-check-translation-annotations.workspace = true
 synql-check-translation-syntaxes.workspace = true
 synql-check-translation-similars.workspace = true
+synql-check-translation-limits.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 serde_json.workspace = true
@@ -1382,6 +1407,100 @@ fn nested_between_follows_three_valued_logic() {
     assert!(validate(5, None, None, None, Some(4)).is_ok());
     assert!(validate(5, None, None, None, Some(10)).is_ok());
     assert!(is_check_violation(validate(5, None, None, Some(5), Some(5))));
+}
+
+#[test]
+fn lengths_compare_with_integer_columns_by_value() {
+    use synql_check_translation_limits::limits;
+    type Limits = <limits::table as TableExt>::NewValues;
+    let validate = |change: &dyn Fn(&mut Limits)| {
+        let mut values = limits::table::empty_new_values();
+        SetColumn::<limits::label>::set_column(&mut values, String::new());
+        SetColumn::<limits::label_cap>::set_column(&mut values, 0_i32);
+        SetColumn::<limits::cast_label>::set_column(&mut values, String::new());
+        SetColumn::<limits::cast_label_cap>::set_column(&mut values, 0_i32);
+        SetColumn::<limits::floor_label>::set_column(&mut values, String::new());
+        SetColumn::<limits::floor_cap>::set_column(&mut values, 0_i32);
+        SetColumn::<limits::payload>::set_column(&mut values, Vec::new());
+        SetColumn::<limits::payload_cap>::set_column(&mut values, 0_i64);
+        SetColumn::<limits::cast_payload>::set_column(&mut values, Vec::new());
+        SetColumn::<limits::cast_payload_cap>::set_column(&mut values, 0_i64);
+        SetColumn::<limits::note>::set_column(&mut values, None::<String>);
+        SetColumn::<limits::note_cap>::set_column(&mut values, None::<i16>);
+        SetColumn::<limits::used>::set_column(&mut values, 0_i32);
+        SetColumn::<limits::budget>::set_column(&mut values, 0_i64);
+        change(&mut values);
+        ValidateRecord::<limits::table>::validate_record(&values)
+    };
+    assert!(validate(&|_| {}).is_ok());
+
+    let label = |text: &str, cap: i32| validate(&|values| {
+        SetColumn::<limits::label>::set_column(values, text.to_owned());
+        SetColumn::<limits::label_cap>::set_column(values, cap);
+    });
+    assert!(label("abcd", 4).is_ok());
+    assert!(is_check_violation(label("abcd", 3)));
+    assert!(label("éé", 2).is_ok());
+    assert!(is_check_violation(label("", -1)));
+
+    let cast_label = |text: &str, cap: i32| validate(&|values| {
+        SetColumn::<limits::cast_label>::set_column(values, text.to_owned());
+        SetColumn::<limits::cast_label_cap>::set_column(values, cap);
+    });
+    assert!(cast_label("abcd", 4).is_ok());
+    assert!(is_check_violation(cast_label("abcd", 3)));
+    assert!(is_check_violation(cast_label("", -1)));
+
+    let floor = |text: &str, cap: i32| validate(&|values| {
+        SetColumn::<limits::floor_label>::set_column(values, text.to_owned());
+        SetColumn::<limits::floor_cap>::set_column(values, cap);
+    });
+    assert!(floor("abcd", 4).is_ok());
+    assert!(is_check_violation(floor("abcd", 3)));
+    assert!(is_check_violation(floor("", -1)));
+
+    let payload = |bytes: &[u8], cap: i64| validate(&|values| {
+        SetColumn::<limits::payload>::set_column(values, bytes.to_vec());
+        SetColumn::<limits::payload_cap>::set_column(values, cap);
+    });
+    assert!(payload(&[1, 2, 3, 4], 4).is_ok());
+    assert!(is_check_violation(payload(&[1, 2, 3, 4], 3)));
+    assert!(payload(&[1], 5_000_000_000).is_ok());
+    assert!(is_check_violation(payload(&[], -1)));
+    assert!(is_check_violation(payload(&[], i64::MIN)));
+
+    let cast_payload = |bytes: &[u8], cap: i64| validate(&|values| {
+        SetColumn::<limits::cast_payload>::set_column(values, bytes.to_vec());
+        SetColumn::<limits::cast_payload_cap>::set_column(values, cap);
+    });
+    assert!(cast_payload(&[1, 2, 3, 4], 4).is_ok());
+    assert!(is_check_violation(cast_payload(&[1, 2, 3, 4], 3)));
+    assert!(is_check_violation(cast_payload(&[], -1)));
+
+    let note = |text: Option<&str>, cap: Option<i16>| validate(&|values| {
+        SetColumn::<limits::note>::set_column(values, text.map(str::to_owned));
+        SetColumn::<limits::note_cap>::set_column(values, cap);
+    });
+    assert!(note(Some("abcd"), None).is_ok());
+    assert!(note(None, Some(-1)).is_ok());
+    assert!(note(Some("abcd"), Some(4)).is_ok());
+    assert!(is_check_violation(note(Some("abcd"), Some(3))));
+    assert!(is_check_violation(note(Some(""), Some(-1))));
+
+    let spend = |used: i32, budget: i64| validate(&|values| {
+        SetColumn::<limits::used>::set_column(values, used);
+        SetColumn::<limits::budget>::set_column(values, budget);
+    });
+    assert!(spend(2, 2).is_ok());
+    assert!(spend(i32::MAX, 5_000_000_000).is_ok());
+    assert!(matches!(
+        spend(3, 2),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeSmallerThan(..))
+    ));
+    assert!(matches!(
+        spend(0, -5_000_000_000),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeSmallerThan(..))
+    ));
 }
 "#;
 
