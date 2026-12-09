@@ -11,7 +11,7 @@ use inflection_rs::inflection::singularize;
 use quote::quote;
 use sql_relations::{
     prelude::{ForeignKeyLike, UniqueIndexLike},
-    traits::{TableListLike, TriangularSameAsForeignKeyLike, VerticalSameAsForeignKeyLike},
+    traits::{TriangularSameAsForeignKeyLike, VerticalSameAsForeignKeyLike},
 };
 use sql_traits::{
     errors::LookupError,
@@ -476,40 +476,6 @@ where
             }
         }
         Ok(true)
-    }
-
-    /// Generates the decorators for the ancestral table list columns of this
-    /// table.
-    ///
-    /// # Arguments
-    ///
-    /// * `database` - The database where the table is defined.
-    /// * `workspace` - The workspace where the table is defined.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`LookupError`] when the extension root table or the tables
-    /// its columns refer to cannot be resolved.
-    fn ancestral_table_list_decorator(
-        &self,
-        database: &Self::DB,
-        workspace: &Workspace,
-    ) -> Result<Vec<proc_macro2::TokenStream>, LookupError> {
-        let Some(table_root) = self.extension_root_table(database)? else {
-            return Ok(Vec::new());
-        };
-        let current_table_name = self.table_name();
-        let root_table_ident = table_root.table_ident();
-        let root_table_crate = table_root.crate_ident(workspace);
-        Ok(table_root
-            .columns_referring_to_table_lists(database)?
-            .map(|col| {
-                let col_ident = col.column_snake_ident();
-                quote! {
-                    #[table_model(default(#root_table_crate::#root_table_ident::#col_ident, #current_table_name))]
-                }
-            })
-            .collect::<Vec<_>>())
     }
 
     /// Returns the columns of the extended ancestors of this table that its
