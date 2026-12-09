@@ -160,8 +160,6 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             });
         }
 
-        let ancestral_table_list_decorator =
-            table.ancestral_table_list_decorator(self.database, workspace)?;
         let ancestral_discriminator_decorators =
             table.ancestral_discriminator_decorators(self.database, workspace)?;
 
@@ -207,7 +205,6 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             #primary_key_decorator
             #surrogate_key_decorator
             #(#foreign_key_decorators)*
-            #(#ancestral_table_list_decorator)*
             #(#ancestral_discriminator_decorators)*
             #[diesel(table_name = #table_ident)]
             pub struct #camel_case_name {

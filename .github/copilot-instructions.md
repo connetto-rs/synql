@@ -50,6 +50,6 @@ Understand the specific "Same As" terminology in `sql_relations`:
 
 ## Key Files & Directories
 *   `synql/src/structs/synql.rs`: Main entry point for workspace generation (`SynQL` struct).
-*   `sql_relations/src/traits/table_list_like.rs`: Example of semantic trait logic.
+*   `sql_relations/src/traits/same_as.rs`: Example of semantic trait logic.
 *   `synql/tests/`: Integration tests showing how to invoke the generator.
 *   `Cargo.toml`: Source of truth for aggressive linting rules.
