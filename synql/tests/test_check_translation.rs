@@ -329,6 +329,15 @@ CREATE TABLE limits (
     CHECK (length(note) <= note_cap),
     CHECK (used <= budget)
 );
+CREATE TABLE payloads (
+    id INT PRIMARY KEY,
+    body TEXT NOT NULL CHECK (body IS JSON),
+    draft TEXT CHECK (draft IS NOT JSON),
+    kind TEXT NOT NULL,
+    content TEXT,
+    CHECK (kind <> 'json' OR content IS JSON),
+    CHECK (kind <> 'raw' OR (NOT (content IS JSON) AND length(content) > 2))
+);
 ";
 
 const CHECKS_MANIFEST: &str = r#"[package]
@@ -430,12 +439,13 @@ synql-check-translation-annotations.workspace = true
 synql-check-translation-syntaxes.workspace = true
 synql-check-translation-similars.workspace = true
 synql-check-translation-limits.workspace = true
+synql-check-translation-payloads.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 serde_json.workspace = true
 "#;
 
-const ASSERTIONS_TEST: &str = r#"//! Assertions over the generated validation code.
+const ASSERTIONS_TEST: &str = r##"//! Assertions over the generated validation code.
 
 use diesel_builders::{SetColumn, TableExt, ValidateColumn, ValidateRecord};
 use validation_errors::{ValidationError, ValidationErrorKind};
@@ -1047,6 +1057,90 @@ fn json_typeof_names_the_kind_of_value_as_postgresql_does() {
 }
 
 #[test]
+fn is_json_takes_the_texts_postgresql_takes() {
+    use synql_check_translation_payloads::payloads;
+    type Payloads = <payloads::table as TableExt>::NewValues;
+    let body =
+        |text: &str| <Payloads as ValidateColumn<payloads::body>>::validate_column(&text.to_owned());
+    let draft =
+        |text: &str| <Payloads as ValidateColumn<payloads::draft>>::validate_column(&text.to_owned());
+    let nested = format!("{}{}", "[".repeat(8000), "]".repeat(8000));
+    for text in [
+        r#"{"minutes":[0,2,10,12],"fraction_b":[0.05,0.05,0.95,0.95]}"#,
+        r#"[[0,0.05],[2,0.05],[10,0.95],[12,0.95]]"#,
+        r#"{ "a" : 1 , "b" : 2 }"#,
+        r#"{"b":2,"a":1}"#,
+        r#"{"a":1,"a":2}"#,
+        "1",
+        "-1.5e3",
+        "1E+5",
+        "-0",
+        "1e400",
+        r#""text""#,
+        r#""é""#,
+        r#""\/""#,
+        r#""\u0000""#,
+        r#""\ud83d\ude00""#,
+        "null",
+        "true",
+        "[]",
+        "{}",
+        "  [1]  ",
+        r#""\ud800""#,
+        &nested,
+    ] {
+        assert!(body(text).is_ok(), "`{text}` is JSON");
+        assert!(is_check_violation(draft(text)), "`{text}` is JSON");
+    }
+    for text in [
+        r#""\x41""#,
+        "{'a':1}",
+        "{a:1}",
+        "[1,]",
+        r#"{"a":1,}"#,
+        "NaN",
+        "Infinity",
+        "01",
+        "1.",
+        "+1",
+        "- 1",
+        "0x10",
+        ".5",
+        "[1] x",
+        r#"{"a":1}{"b":2}"#,
+        "/* c */ 1",
+        r#""unterminated"#,
+        "TRUE",
+        "nul",
+        "no JSON at all",
+    ] {
+        assert!(is_check_violation(body(text)), "`{text}` is not JSON");
+        assert!(draft(text).is_ok(), "`{text}` is not JSON");
+    }
+}
+
+#[test]
+fn is_json_follows_three_valued_logic() {
+    use synql_check_translation_payloads::payloads;
+    let validate = |kind: &str, content: Option<&str>| {
+        let mut values = payloads::table::empty_new_values();
+        SetColumn::<payloads::body>::set_column(&mut values, "{}".to_owned());
+        SetColumn::<payloads::draft>::set_column(&mut values, None);
+        SetColumn::<payloads::kind>::set_column(&mut values, kind.to_owned());
+        SetColumn::<payloads::content>::set_column(&mut values, content.map(str::to_owned));
+        ValidateRecord::<payloads::table>::validate_record(&values)
+    };
+    assert!(validate("json", None).is_ok());
+    assert!(validate("json", Some(r#"{"a": 1}"#)).is_ok());
+    assert!(is_check_violation(validate("json", Some("no JSON at all"))));
+    assert!(validate("text", Some("no JSON at all")).is_ok());
+    assert!(validate("raw", None).is_ok());
+    assert!(validate("raw", Some("no JSON at all")).is_ok());
+    assert!(is_check_violation(validate("raw", Some(r#"{"a": 1}"#))));
+    assert!(is_check_violation(validate("raw", Some("no"))));
+}
+
+#[test]
 fn octet_length_counts_bytes() {
     use synql_check_translation_digests::digests;
     type Digests = <digests::table as TableExt>::NewValues;
@@ -1502,7 +1596,7 @@ fn lengths_compare_with_integer_columns_by_value() {
         Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeSmallerThan(..))
     ));
 }
-"#;
+"##;
 
 #[test]
 fn test_check_translation() {

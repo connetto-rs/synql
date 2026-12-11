@@ -265,6 +265,23 @@ CREATE TABLE entries (
 }
 
 #[test]
+fn json_tests_in_column_and_record_checks() {
+    assert_clippy_accepts(
+        "
+CREATE TABLE payloads (
+    id INT PRIMARY KEY,
+    body TEXT NOT NULL CHECK (body IS JSON),
+    draft TEXT NOT NULL CHECK (draft IS NOT JSON),
+    note TEXT CHECK (NOT (lower(note) IS JSON)),
+    kind TEXT NOT NULL,
+    content TEXT,
+    CHECK (kind <> 'json' OR content IS JSON),
+    CHECK (NOT (kind IS NOT JSON) OR content IS NULL)
+);",
+    );
+}
+
+#[test]
 fn row_comparisons_compare_member_by_member() {
     assert_clippy_accepts(
         "

@@ -266,6 +266,28 @@ fn regex_needs_a_literal_pattern() {
 }
 
 #[test]
+fn is_json_needs_text_and_its_plain_form() {
+    assert!(matches!(
+        unsupported_reason("CREATE TABLE t (id INT PRIMARY KEY, a INT, CHECK (a IS NOT JSON));"),
+        UnsupportedCheck::Operator(operator) if operator == "IS NOT JSON"
+    ));
+    for check in [
+        "body IS JSON VALUE",
+        "body IS NOT JSON OBJECT",
+        "body IS JSON WITH UNIQUE KEYS",
+        "body IS JSON WITHOUT UNIQUE KEYS",
+    ] {
+        let reason = unsupported_reason(&format!(
+            "CREATE TABLE t (id INT PRIMARY KEY, body TEXT, CHECK ({check}));"
+        ));
+        assert!(
+            matches!(&reason, UnsupportedCheck::Expression(expression) if expression == check),
+            "Unexpected reason for `{check}`: {reason:?}"
+        );
+    }
+}
+
+#[test]
 fn pattern_matches_need_text_of_a_rust_string() {
     for (check, operator) in [("name ~ 'a'", "~"), ("name SIMILAR TO 'a'", "SIMILAR TO")] {
         let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
