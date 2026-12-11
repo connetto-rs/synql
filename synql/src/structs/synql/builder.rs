@@ -22,6 +22,18 @@ pub(super) enum CrateLayout {
     Single,
 }
 
+/// What a generation writes of the workspace TOML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkspaceToml {
+    /// Leaves the workspace TOML alone.
+    Untouched,
+    /// Writes the whole workspace TOML.
+    Generated,
+    /// Adds the generated crates to the workspace TOML another generation
+    /// or the user writes.
+    Extended,
+}
+
 /// Struct to build `SynQL` instances.
 ///
 /// The built workspace groups densely related tables into shared crates at
@@ -45,7 +57,7 @@ pub struct SynQLBuilder<'db, DB: SynQLDatabaseLike> {
     edition: u16,
     license: Option<String>,
     repository: Option<String>,
-    generate_workspace_toml: bool,
+    workspace_toml: WorkspaceToml,
     generate_rustfmt: bool,
     generate_queryable_by_name: bool,
     sink_crate_name: Option<String>,
@@ -80,7 +92,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
             edition: 2024,
             license: None,
             repository: None,
-            generate_workspace_toml: false,
+            workspace_toml: WorkspaceToml::Untouched,
             generate_rustfmt: false,
             generate_queryable_by_name: false,
             sink_crate_name: None,
@@ -188,10 +200,35 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
     }
 
     /// Sets to generate the workspace TOML.
+    ///
+    /// The last call of this and of
+    /// [`extend_workspace_toml`](Self::extend_workspace_toml) wins.
     #[must_use]
     #[inline]
     pub fn generate_workspace_toml(mut self) -> Self {
-        self.generate_workspace_toml = true;
+        self.workspace_toml = WorkspaceToml::Generated;
+        self
+    }
+
+    /// Sets to add the generated crates to the workspace TOML at the path of
+    /// the workspace, which another generation or the user writes.
+    ///
+    /// The generated crates and the [`member`](Self::member)s join
+    /// `workspace.members`, and `[workspace.dependencies]` and
+    /// `[patch.crates-io]` gain the entries which
+    /// [`generate_workspace_toml`](Self::generate_workspace_toml) would
+    /// write. An entry the TOML already declares keeps its source and gains
+    /// the features and the default features the generated crates need.
+    /// The rest of the TOML stays as written.
+    ///
+    /// A schema generated with [`base`](Self::base) into the Cargo workspace
+    /// of its base uses this after the generation of the base, which writes
+    /// the workspace TOML. The last call of this and of
+    /// [`generate_workspace_toml`](Self::generate_workspace_toml) wins.
+    #[must_use]
+    #[inline]
+    pub fn extend_workspace_toml(mut self) -> Self {
+        self.workspace_toml = WorkspaceToml::Extended;
         self
     }
 
@@ -481,7 +518,7 @@ impl<'db, DB: SynQLDatabaseLike> From<SynQLBuilder<'db, DB>> for SynQL<'db, DB> 
             license: builder.license,
             repository: builder.repository,
             edition: builder.edition,
-            generate_workspace_toml: builder.generate_workspace_toml,
+            workspace_toml: builder.workspace_toml,
             generate_rustfmt: builder.generate_rustfmt,
             generate_queryable_by_name: builder.generate_queryable_by_name,
             sink_crate_name: builder.sink_crate_name,

@@ -150,6 +150,16 @@ pub enum Error {
         /// The parse error.
         source: toml::de::Error,
     },
+    #[error("The workspace manifest `{}` cannot be extended: {reason}", path.display())]
+    /// The workspace manifest which
+    /// [`SynQLBuilder::extend_workspace_toml`](crate::structs::SynQLBuilder::extend_workspace_toml)
+    /// extends is missing or holds an item the extension cannot extend.
+    UnextendableWorkspaceManifest {
+        /// Path of the workspace manifest.
+        path: std::path::PathBuf,
+        /// What makes the manifest unextendable.
+        reason: String,
+    },
     #[error("Schema lookup failed: {0}")]
     /// A schema object could not be resolved in the database.
     Lookup(#[from] sql_traits::errors::LookupError),
