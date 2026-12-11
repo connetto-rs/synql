@@ -120,6 +120,49 @@ fn a_base_published_on_crates_io_is_required_at_its_exact_version() {
 }
 
 #[test]
+fn a_base_beside_the_downstream_workspace_is_taken_from_its_directory() {
+    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+    let base = generate("base", BASE_SQL, None, &temp_dir.path().join("base"));
+    let downstream_path = temp_dir.path().join("downstream");
+    let url = "https://example.com/base.git";
+    let downstream = generate(
+        "downstream",
+        DOWNSTREAM_SQL,
+        Some(base.git(url, "0123abc").path("../base")),
+        &downstream_path,
+    );
+
+    let manifest = std::fs::read_to_string(downstream_path.join("Cargo.toml"))
+        .expect("Unable to read the workspace manifest");
+    let base_dependencies: Vec<&str> =
+        manifest.lines().filter(|line| line.starts_with("base-")).collect();
+    assert_eq!(
+        base_dependencies,
+        [
+            "base-resources = { version = \"=0.1.0\", path = \"../base/base-resources\" }",
+            "base-public-mood = { version = \"=0.1.0\", path = \"../base/base-public-mood\", features = [\"sqlite\"] }",
+        ]
+    );
+    run("cargo", &["metadata", "--format-version", "1"], &downstream_path);
+
+    let top_path = temp_dir.path().join("top");
+    generate(
+        "top",
+        "CREATE TABLE reviews (id UUID PRIMARY KEY, reviewer_id UUID NOT NULL REFERENCES users (id));",
+        Some(downstream),
+        &top_path,
+    );
+    let manifest = std::fs::read_to_string(top_path.join("Cargo.toml"))
+        .expect("Unable to read the workspace manifest");
+    assert!(
+        manifest.contains(&format!(
+            "base-users = {{ version = \"=0.1.0\", git = \"{url}\", rev = \"0123abc\" }}"
+        )),
+        "{manifest}"
+    );
+}
+
+#[test]
 fn a_workspace_built_on_a_base_is_itself_a_base() {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let base = generate("base", BASE_SQL, None, &temp_dir.path().join("base"));

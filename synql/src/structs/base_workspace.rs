@@ -3,6 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     str::FromStr,
 };
 
@@ -59,6 +60,10 @@ pub struct BaseWorkspace {
     /// Git source of the crates of the workspace, in place of crates.io.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     git: Option<GitSource>,
+    /// Directory holding the crates of the workspace, relative to the
+    /// downstream workspace, in place of crates.io or the git source.
+    #[serde(skip)]
+    path: Option<PathBuf>,
     /// SQL the workspace applies on top of its own base.
     sql: String,
     /// Crates the workspace generated.
@@ -158,6 +163,7 @@ impl BaseWorkspace {
             name,
             version,
             git: None,
+            path: None,
             sql,
             crates,
             single_crate: false,
@@ -198,20 +204,42 @@ impl BaseWorkspace {
         self
     }
 
+    /// Takes the crates of this workspace from the directory `crates`, which
+    /// holds each of them in a directory named after it, in place of
+    /// crates.io or the [`git`](Self::git) source. A relative `crates`
+    /// is relative to the downstream workspace, whose manifest declares the
+    /// dependencies on the crates.
+    ///
+    /// The dependencies keep the version, so the downstream crates still
+    /// package for crates.io. The description of the downstream workspace
+    /// records this workspace by its version and its
+    /// [`git`](Self::git) source, without the directory, and the bases of
+    /// this workspace keep their sources as their own descriptions record.
+    #[must_use]
+    pub fn path(mut self, crates: impl Into<PathBuf>) -> Self {
+        self.path = Some(crates.into());
+        self
+    }
+
     /// Returns the dependency a downstream crate declares on the crate
     /// `name` of this workspace.
     fn dependency(&self, name: &str) -> TomlDependency {
         let dependency = TomlDependency::new(name)
             .version(format!("={}", self.version))
             .expect("A dependency which is not a workspace dependency takes a version");
-        match &self.git {
-            Some(GitSource { url, rev }) => {
+        match (&self.path, &self.git) {
+            (Some(crates), _) => {
+                dependency
+                    .path(crates.join(name).display().to_string())
+                    .expect("A dependency which is not a workspace dependency takes a path")
+            }
+            (None, Some(GitSource { url, rev })) => {
                 dependency
                     .git(url, None::<String>)
                     .and_then(|dependency| dependency.rev(rev))
                     .expect("A dependency with a git repository and no branch takes a revision")
             }
-            None => dependency,
+            (None, None) => dependency,
         }
     }
 
