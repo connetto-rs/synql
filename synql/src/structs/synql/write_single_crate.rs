@@ -149,7 +149,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
                 #![allow(ambiguous_glob_reexports, reason = "TableModel trait names can collide across tables")]
             }
         });
-        let description_constant = self.sql.as_ref().map(|_| Self::description_constant());
+        let description_constants = self.sql.as_ref().map(|_| Self::description_constants());
 
         let enum_modules = enum_types.iter().map(|enum_type| {
             let module_ident = enum_type.enum_module_ident();
@@ -185,7 +185,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             #allow_non_snake_case
             #allow_ambiguous_glob_reexports
             extern crate self as #crate_ident;
-            #description_constant
+            #description_constants
             #(#enum_modules)*
             #(#table_modules)*
             #(#sink_items)*

@@ -43,7 +43,13 @@ fn generate(name: &str, sql: &str, base: Option<BaseWorkspace>, path: &Path) -> 
     let synql: SynQL<ParserDB> = builder.into();
     synql.generate().expect("Unable to generate the workspace");
 
-    let description = std::fs::read_to_string(path.join(format!("{name}-synql/synql.toml")))
+    let crate_path = path.join(format!("{name}-synql"));
+    assert_eq!(
+        std::fs::read_to_string(crate_path.join("synql.sql"))
+            .expect("The description crate carries its SQL"),
+        sql
+    );
+    let description = std::fs::read_to_string(crate_path.join("synql.toml"))
         .expect("The workspace writes its description crate");
     BaseWorkspace::from_str(&description).expect("The description parses")
 }

@@ -133,7 +133,8 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
     ///
     /// The `DESCRIPTION` constant of that crate holds the
     /// [`BaseWorkspace`] description through which another schema is
-    /// generated on top of this workspace.
+    /// generated on top of this workspace, and its `SQL` constant holds
+    /// `sql`.
     #[must_use]
     #[inline]
     pub fn sql(mut self, sql: &str) -> Self {
@@ -324,8 +325,8 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
     /// type shares its name with the module of another enum type, of a
     /// table, or of the items of a table.
     ///
-    /// With [`sql`](Self::sql) the crate carries the `DESCRIPTION`
-    /// constant, which is always compiled. The models, the items callbacks
+    /// With [`sql`](Self::sql) the crate carries the `DESCRIPTION` and `SQL`
+    /// constants, which are always compiled. The models, the items callbacks
     /// return and the dependencies of both sit behind the default `models`
     /// feature, so that a downstream generator depending on the crate with
     /// `default-features = false` compiles only the description. The
