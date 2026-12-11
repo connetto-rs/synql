@@ -182,6 +182,29 @@ fn a_layer_extends_a_hand_written_workspace_toml() {
 }
 
 #[test]
+fn a_layer_adds_the_patch_section_its_core_lacks() {
+    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+    let path = temp_dir.path();
+    generate_core(path);
+    let diesel_patch = TomlDependency::new("diesel")
+        .git("https://github.com/diesel-rs/diesel", Some("main"))
+        .expect("A git source is valid");
+    generate_layer(path, "demo-layer", LAYER_SQL, |builder| {
+        builder.single_crate().crates_io_patch(diesel_patch)
+    })
+    .expect("Unable to generate the layer");
+
+    let manifest =
+        std::fs::read_to_string(path.join("Cargo.toml")).expect("Unable to read the manifest");
+    assert!(
+        manifest.ends_with(
+            "invalid_rust_codeblocks = \"forbid\"\n\n[patch.crates-io]\ndiesel = { git = \"https://github.com/diesel-rs/diesel\", branch = \"main\" }\n"
+        ),
+        "{manifest}"
+    );
+}
+
+#[test]
 fn a_layer_without_a_workspace_manifest_is_refused() {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let path = temp_dir.path();

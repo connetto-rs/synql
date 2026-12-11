@@ -324,19 +324,38 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         Ok(joinable_tables)
     }
 
-    /// Returns the names of the workspace dependencies the members inherit,
-    /// or `None` when the manifest of a member does not exist yet.
+    /// Returns the paths of the [`member`](SynQLBuilder::member)s, relative
+    /// to the workspace.
     ///
     /// # Errors
     ///
-    /// Returns an error if a member has no path, or if the manifest of a
-    /// member cannot be read or does not parse.
-    fn member_inherited_dependencies(&self) -> Result<Option<HashSet<String>>, crate::Error> {
+    /// Returns [`Error::WorkspaceMemberWithoutPath`](crate::Error::WorkspaceMemberWithoutPath)
+    /// for the first member without a path.
+    fn member_paths(&self) -> Result<Vec<&str>, crate::Error> {
+        self.members
+            .iter()
+            .map(|member| {
+                member.get_path().ok_or_else(|| {
+                    crate::Error::WorkspaceMemberWithoutPath(member.name().to_owned())
+                })
+            })
+            .collect()
+    }
+
+    /// Returns the names of the workspace dependencies the members at
+    /// `member_paths` inherit, or `None` when the manifest of a member does
+    /// not exist yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the manifest of a member cannot be read or does
+    /// not parse.
+    fn member_inherited_dependencies(
+        &self,
+        member_paths: &[&str],
+    ) -> Result<Option<HashSet<String>>, crate::Error> {
         let mut inherited = HashSet::new();
-        for member in &self.members {
-            let Some(path) = member.get_path() else {
-                return Err(crate::Error::WorkspaceMemberWithoutPath(member.name().to_owned()));
-            };
+        for path in member_paths {
             let manifest_path = self.path.join(path).join("Cargo.toml");
             let manifest = match std::fs::read_to_string(&manifest_path) {
                 Ok(manifest) => manifest,
@@ -351,26 +370,20 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         Ok(Some(inherited))
     }
 
-    /// Returns the paths of the members of the workspace relative to it, the
-    /// paths of the [`member`](SynQLBuilder::member)s first and then those
-    /// of the generated crates, whose table crates hold `crates`.
+    /// Returns the paths of the members of the workspace relative to it,
+    /// `member_paths` first and then those of the generated crates, whose
+    /// table crates hold `crates`.
     ///
     /// # Errors
     ///
-    /// Returns an error if a member has no path, or if the tables cannot be
-    /// resolved in the database.
+    /// Returns an error if the tables cannot be resolved in the database.
     fn workspace_member_paths(
         &self,
         workspace: &Workspace,
+        member_paths: &[&str],
         crates: &[Vec<&DB::Table>],
     ) -> Result<Vec<String>, crate::Error> {
-        let mut members = Vec::new();
-        for member in &self.members {
-            let Some(path) = member.get_path() else {
-                return Err(crate::Error::WorkspaceMemberWithoutPath(member.name().to_owned()));
-            };
-            members.push(path.to_owned());
-        }
+        let mut members: Vec<String> = member_paths.iter().copied().map(str::to_owned).collect();
 
         let mut generated_paths = Vec::new();
         if workspace.is_single_crate() {
@@ -424,7 +437,8 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         workspace: &'entries Workspace,
         member_dependencies: &HashSet<String>,
     ) -> Result<WorkspaceTomlEntries<'entries>, crate::Error> {
-        let member_inherited_dependencies = self.member_inherited_dependencies()?;
+        let member_paths = self.member_paths()?;
+        let member_inherited_dependencies = self.member_inherited_dependencies(&member_paths)?;
         let is_inherited = |name: &str| {
             member_dependencies.contains(name)
                 || member_inherited_dependencies
@@ -433,7 +447,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         };
         let unknown_member_dependencies = member_inherited_dependencies.is_none();
         let crates = self.crates(workspace)?;
-        let members = self.workspace_member_paths(workspace, &crates)?;
+        let members = self.workspace_member_paths(workspace, &member_paths, &crates)?;
 
         let mut dependencies: Vec<Cow<'entries, TomlDependency>> = self
             .members

@@ -39,6 +39,34 @@ fn denied_tables_and_their_dependents_are_not_generated() {
 }
 
 #[test]
+fn a_denied_root_table_gets_no_dag_sink() {
+    let db = ParserDB::parse::<GenericDialect>(SCHEMA).expect("Unable to parse the schema");
+    let users = db
+        .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
+        .expect("Unable to look up users")
+        .expect("users exists");
+
+    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+    let workspace_path = temp_dir.path().join("synql_deny_dag");
+    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+        .name("synql-deny-dag")
+        .deny(users)
+        .one_crate_per_table()
+        .dag_sink_crate_prefix("sink_")
+        .generate_workspace_toml()
+        .into();
+    synql.generate().expect("Unable to generate workspace");
+
+    let workspace_toml = std::fs::read_to_string(workspace_path.join("Cargo.toml"))
+        .expect("Unable to read the workspace manifest");
+    assert!(!workspace_path.join("sink_users").exists());
+    assert!(
+        workspace_toml.contains("members = [\"./synql-deny-dag-isolated\"]\n"),
+        "{workspace_toml}"
+    );
+}
+
+#[test]
 fn a_workspace_member_without_a_path_is_rejected() {
     let db = ParserDB::parse::<GenericDialect>(SCHEMA).expect("Unable to parse the schema");
 
