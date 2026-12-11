@@ -128,11 +128,13 @@ fn same_path(left: &str, right: &str) -> bool {
 fn dependency_item(dependency: &TomlDependency) -> Item {
     let mut entry: DocumentMut =
         dependency.to_string().parse().expect("A dependency renders as a TOML entry");
-    let mut item = entry.remove(dependency.name()).expect("A dependency renders its own name");
-    if let Some(value) = item.as_value_mut() {
-        value.decor_mut().clear();
-    }
-    item
+    let mut value = entry
+        .remove(dependency.name())
+        .expect("A dependency renders its own name")
+        .into_value()
+        .expect("A dependency renders as a value or a dotted table");
+    value.decor_mut().clear();
+    Item::Value(value)
 }
 
 /// Declares `dependency` in `dependencies`, or makes the declared entry

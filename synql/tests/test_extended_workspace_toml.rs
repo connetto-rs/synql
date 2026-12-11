@@ -141,15 +141,20 @@ fn a_layer_extends_a_hand_written_workspace_toml() {
          [workspace.dependencies]\n\
          demo = \"=0.1.0\"\n\
          serde = { version = \"1.0\", default-features = false }\n\
-         rosetta-time = \"0.1.1\"\n",
+         rosetta-time = \"0.1.1\"\n\
+         \n\
+         [patch.crates-io]\n\
+         serde = { path = \"../serde\" }\n",
     )
     .expect("Unable to write the manifest");
 
-    let diesel_patch = TomlDependency::new("diesel")
-        .git("https://github.com/diesel-rs/diesel", Some("main"))
-        .expect("A git source is valid");
+    let [serde_patch, diesel_patch] = ["serde", "diesel"].map(|name| {
+        TomlDependency::new(name)
+            .git(format!("https://github.com/serde-rs/{name}"), Some("main"))
+            .expect("A git source is valid")
+    });
     generate_layer(path, "demo-layer", LAYER_SQL, |builder| {
-        builder.single_crate().crates_io_patch(diesel_patch)
+        builder.single_crate().crates_io_patch(serde_patch).crates_io_patch(diesel_patch)
     })
     .expect("Unable to generate the layer");
 
@@ -170,7 +175,7 @@ fn a_layer_extends_a_hand_written_workspace_toml() {
     );
     assert!(
         manifest.ends_with(
-            "\n[patch.crates-io]\ndiesel = { git = \"https://github.com/diesel-rs/diesel\", branch = \"main\" }\n"
+            "\n[patch.crates-io]\nserde = { path = \"../serde\" }\ndiesel = { git = \"https://github.com/serde-rs/diesel\", branch = \"main\" }\n"
         ),
         "{manifest}"
     );
