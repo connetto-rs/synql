@@ -364,13 +364,11 @@ where
                     crates.push(external_crate.external_crate());
                 }
             }
-            for name in check_constraint.validation_crates(database) {
-                if let Some(external_crate) =
+            crates.extend(check_constraint.validation_crates(database).into_iter().filter_map(
+                |name| {
                     workspace.external_crates().find(|external_crate| external_crate.name() == name)
-                {
-                    crates.push(external_crate);
-                }
-            }
+                },
+            ));
         }
         crates.sort_unstable();
         crates.dedup();
