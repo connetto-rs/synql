@@ -139,6 +139,7 @@ fn a_layer_extends_a_hand_written_workspace_toml() {
          members = [\"demo\"]\n\
          \n\
          [workspace.dependencies]\n\
+         demo = \"=0.1.0\"\n\
          serde = { version = \"1.0\", default-features = false }\n\
          rosetta-time = \"0.1.1\"\n",
     )
@@ -158,6 +159,7 @@ fn a_layer_extends_a_hand_written_workspace_toml() {
         manifest.starts_with("[workspace]\nmembers = [\"demo\", \"./demo-layer\"]\n"),
         "{manifest}"
     );
+    assert_eq!(dependency(&manifest, "demo"), "demo = \"=0.1.0\"");
     assert_eq!(
         dependency(&manifest, "serde"),
         "serde = { version = \"1.0\", features = [\"derive\"] }"
@@ -186,9 +188,78 @@ fn a_layer_without_a_workspace_manifest_is_refused() {
     assert!(
         matches!(
             &error,
-            synql::Error::UnextendableWorkspaceManifest { path: manifest_path, .. }
-                if manifest_path == &path.join("Cargo.toml")
+            synql::Error::UnextendableWorkspaceManifest {
+                path: manifest_path,
+                defect: WorkspaceManifestDefect::Missing,
+            } if manifest_path == &path.join("Cargo.toml")
         ),
         "Unexpected error: {error}"
     );
+}
+
+#[test]
+fn a_malformed_workspace_manifest_is_refused_with_its_defect() {
+    let cases = [
+        ("[workspace\n", None),
+        ("[package]\nname = \"demo\"\n", Some(WorkspaceManifestDefect::NoWorkspace)),
+        ("[workspace]\nmembers = \"demo\"\n", Some(WorkspaceManifestDefect::MembersNotArray)),
+        ("[workspace]\ndependencies = []\n", Some(WorkspaceManifestDefect::DependenciesNotTable)),
+        (
+            "[workspace.dependencies]\nserde = 1\n",
+            Some(WorkspaceManifestDefect::DependencyNotTableOrVersion("serde".to_owned())),
+        ),
+        (
+            "[workspace.dependencies]\nserde = { version = \"1.0\", features = \"derive\" }\n",
+            Some(WorkspaceManifestDefect::FeaturesNotArray("serde".to_owned())),
+        ),
+        ("patch = 1\n\n[workspace]\n", Some(WorkspaceManifestDefect::CratesIoPatchNotTable)),
+        (
+            "[workspace]\n\n[patch]\ncrates-io = 1\n",
+            Some(WorkspaceManifestDefect::CratesIoPatchNotTable),
+        ),
+    ];
+    for (manifest, expected) in cases {
+        let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+        let path = temp_dir.path();
+        generate_core(path);
+        std::fs::write(path.join("Cargo.toml"), manifest).expect("Unable to write the manifest");
+        let diesel_patch = TomlDependency::new("diesel")
+            .git("https://github.com/diesel-rs/diesel", Some("main"))
+            .expect("A git source is valid");
+
+        let error = generate_layer(path, "demo-layer", LAYER_SQL, |builder| {
+            builder.single_crate().crates_io_patch(diesel_patch)
+        })
+        .expect_err("The manifest cannot be extended");
+        let synql::Error::UnextendableWorkspaceManifest { defect, .. } = &error else {
+            panic!("Unexpected error for {manifest:?}: {error}");
+        };
+        match &expected {
+            Some(expected) => assert_eq!(defect, expected, "{manifest:?}"),
+            None => {
+                assert!(
+                    matches!(defect, WorkspaceManifestDefect::Unparsable(_)),
+                    "{manifest:?}: {defect}"
+                );
+            }
+        }
+        assert_eq!(
+            std::fs::read_to_string(path.join("Cargo.toml")).expect("Unable to read the manifest"),
+            manifest,
+            "A refused manifest stays as written"
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_workspace_manifest_is_an_io_error() {
+    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+    let path = temp_dir.path();
+    generate_core(path);
+    std::fs::remove_file(path.join("Cargo.toml")).expect("Unable to remove the manifest");
+    std::fs::create_dir(path.join("Cargo.toml")).expect("Unable to create the directory");
+
+    let error = generate_layer(path, "demo-layer", LAYER_SQL, |builder| builder.single_crate())
+        .expect_err("A directory is not a manifest");
+    assert!(matches!(error, synql::Error::IO(_)), "Unexpected error: {error}");
 }
