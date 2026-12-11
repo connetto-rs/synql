@@ -15,10 +15,14 @@ use crate::{
 /// Name of the file holding the description, at the root of its crate.
 const DESCRIPTION_FILE: &str = "synql.toml";
 
+/// Name of the file holding the SQL the workspace applies on top of its
+/// base, at the root of the crate holding the description.
+const SQL_FILE: &str = "synql.sql";
+
 impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
     /// Writes the crate whose `DESCRIPTION` constant holds the description of
     /// the workspace, applying `sql` on top of its base, as
-    /// [`BaseWorkspace`] parses it.
+    /// [`BaseWorkspace`] parses it, and whose `SQL` constant holds `sql`.
     pub(super) fn write_description_crate(
         &self,
         sql: &str,
@@ -58,11 +62,12 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             ),
         )?;
         self.write_description(sql, crates, workspace, &crate_path)?;
-        write_rust_file(&src_path.join("lib.rs"), Self::description_constant())
+        write_rust_file(&src_path.join("lib.rs"), Self::description_constants())
     }
 
     /// Writes, at the root of the crate at `crate_path`, the description of
-    /// the workspace holding `crates` and applying `sql` on top of its base.
+    /// the workspace holding `crates` and applying `sql` on top of its base,
+    /// and `sql` itself.
     pub(super) fn write_description(
         &self,
         sql: &str,
@@ -82,17 +87,23 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             description = description.single_crate();
         }
         std::fs::write(crate_path.join(DESCRIPTION_FILE), description.to_toml())?;
+        std::fs::write(crate_path.join(SQL_FILE), sql)?;
         Ok(())
     }
 
-    /// Returns the `DESCRIPTION` constant, which includes the description
-    /// at the root of its crate.
-    pub(super) fn description_constant() -> TokenStream {
+    /// Returns the `DESCRIPTION` and `SQL` constants, which include the
+    /// description and the SQL at the root of their crate.
+    pub(super) fn description_constants() -> TokenStream {
         let description_path = format!("../{DESCRIPTION_FILE}");
+        let sql_path = format!("../{SQL_FILE}");
         quote! {
             /// The description of the workspace, which `synql` parses as a
             /// `BaseWorkspace` to generate another schema on top of it.
             pub const DESCRIPTION: &str = include_str!(#description_path);
+
+            /// The SQL this workspace applies on top of its base, without
+            /// the SQL of its base, or its whole schema without a base.
+            pub const SQL: &str = include_str!(#sql_path);
         }
     }
 }

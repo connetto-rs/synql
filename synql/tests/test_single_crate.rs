@@ -54,7 +54,7 @@ edition = "2024"
 single.workspace = true
 "#;
 
-const ASSERTIONS_LIB: &str = r"//! Reaches the items of the single crate through its modules.
+const ASSERTIONS_LIB: &str = r#"//! Reaches the items of the single crate through its modules.
 
 pub use single::authz_team_role::{TeamRole, sql_types::TeamRole as TeamRoleSqlType};
 pub use single::public_mood::Mood;
@@ -63,7 +63,25 @@ pub use single::{Admin, Membership, Owner, admins, memberships, teams, users};
 
 pub const ADMIN: TeamRole = TeamRole::Admin;
 pub const DESCRIPTION: &str = single::DESCRIPTION;
-";
+
+/// Returns whether `left` and `right` hold the same bytes.
+const fn same_text(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+const _: () = assert!(same_text(single::SQL, include_str!("../schema.sql")));
+"#;
 
 const MUTUAL_SQL: &str = "
 CREATE TABLE alpha (id INT PRIMARY KEY, beta_id INT);
@@ -124,7 +142,13 @@ fn generate_single(
     let synql: SynQL<ParserDB> = builder.into();
     synql.generate().expect("Unable to generate the workspace");
 
-    let description = std::fs::read_to_string(path.join(name).join("synql.toml"))
+    let crate_path = path.join(name);
+    assert_eq!(
+        std::fs::read_to_string(crate_path.join("synql.sql"))
+            .expect("The single crate carries its SQL"),
+        sql
+    );
+    let description = std::fs::read_to_string(crate_path.join("synql.toml"))
         .expect("The single crate carries the description");
     BaseWorkspace::from_str(&description).expect("The description parses")
 }
@@ -180,9 +204,11 @@ fn a_single_crate_holds_the_whole_workspace() {
         .into();
     synql.generate().expect("Unable to generate the workspace");
 
-    for (path, contents) in
-        [("assertions/Cargo.toml", ASSERTIONS_MANIFEST), ("assertions/src/lib.rs", ASSERTIONS_LIB)]
-    {
+    for (path, contents) in [
+        ("assertions/Cargo.toml", ASSERTIONS_MANIFEST),
+        ("assertions/src/lib.rs", ASSERTIONS_LIB),
+        ("assertions/schema.sql", SCHEMA),
+    ] {
         let path = workspace_path.join(path);
         std::fs::create_dir_all(path.parent().expect("A parent directory"))
             .expect("Unable to create the directory");
