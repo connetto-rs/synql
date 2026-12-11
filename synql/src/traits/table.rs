@@ -338,7 +338,7 @@ where
     /// including those required by its columns, by the ancestor columns it
     /// writes a [discriminator](Self::ancestral_discriminators) into, and by
     /// its check constraints, the `regex` crate among them when one matches a
-    /// regular expression.
+    /// regular expression and the `serde_json` crate when one uses `IS JSON`.
     ///
     /// # Errors
     ///
@@ -364,12 +364,12 @@ where
                     crates.push(external_crate.external_crate());
                 }
             }
-            if check_constraint.matches_regex(database)
-                && let Some(regex) = workspace
-                    .external_crates()
-                    .find(|external_crate| external_crate.name() == "regex")
-            {
-                crates.push(regex);
+            for name in check_constraint.validation_crates(database) {
+                if let Some(external_crate) =
+                    workspace.external_crates().find(|external_crate| external_crate.name() == name)
+                {
+                    crates.push(external_crate);
+                }
             }
         }
         crates.sort_unstable();

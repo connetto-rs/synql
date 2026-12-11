@@ -109,27 +109,30 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
         })
     }
 
-    /// Returns whether the check constraint matches a regular expression,
-    /// with a regular expression operator or `SIMILAR TO`, which the
-    /// generated code does with the `regex` crate.
-    fn matches_regex(&self, database: &Self::DB) -> bool {
-        visit_expressions(self.expression(database), |expression| {
-            if matches!(
-                expression,
+    /// Returns the names of the crates the generated validation of the check
+    /// constraint calls, `regex` to match a regular expression with a regular
+    /// expression operator or `SIMILAR TO`, and `serde_json` to test a text
+    /// with `IS JSON`.
+    fn validation_crates(&self, database: &Self::DB) -> Vec<&'static str> {
+        let mut crates = Vec::new();
+        let _: ControlFlow<()> = visit_expressions(self.expression(database), |expression| {
+            let name = match expression {
                 Expr::BinaryOp {
-                    op: BinaryOperator::PGRegexMatch
+                    op:
+                        BinaryOperator::PGRegexMatch
                         | BinaryOperator::PGRegexIMatch
                         | BinaryOperator::PGRegexNotMatch
                         | BinaryOperator::PGRegexNotIMatch,
                     ..
-                } | Expr::SimilarTo { .. }
-            ) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .is_break()
+                }
+                | Expr::SimilarTo { .. } => "regex",
+                Expr::IsJson { .. } => "serde_json",
+                _ => return ControlFlow::Continue(()),
+            };
+            crates.push(name);
+            ControlFlow::Continue(())
+        });
+        crates
     }
 }
 

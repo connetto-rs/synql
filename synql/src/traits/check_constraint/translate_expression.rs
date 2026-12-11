@@ -590,6 +590,12 @@ where
             let not_above = self.negated_comparison(value, Comparison::Gt, high)?;
             return Ok(quote! { #not_below && #not_above });
         }
+        // `IS JSON` is FALSE when `IS NOT JSON` is TRUE, and the reverse.
+        if let Expr::IsJson { expr: text, kind: None, unique_keys: None, negated } =
+            strip_nesting(expr)
+        {
+            return Ok(self.json_test(text, !*negated)?.tokens);
+        }
         if let Expr::BinaryOp { left, op, right } = strip_nesting(expr) {
             if let Some((inner, holds_when_true)) = boolean_literal_comparison(left, op, right) {
                 let inner_operand = self.operand(inner, None)?;
@@ -1269,6 +1275,9 @@ where
             Expr::SimilarTo { negated, expr: text, pattern, escape_char } => {
                 self.similar_operand(text, pattern, escape_char.as_deref(), *negated)
             }
+            Expr::IsJson { expr: text, kind: None, unique_keys: None, negated } => {
+                self.json_test(text, *negated)
+            }
             Expr::BinaryOp { left, op: op @ (BinaryOperator::And | BinaryOperator::Or), right } => {
                 let left = self.operand(left, None)?;
                 let right = self.operand(right, None)?;
@@ -1339,8 +1348,8 @@ where
 
     /// Translates SQL's NOT of the expression, NULL when it is NULL.
     ///
-    /// The negation of `LIKE` and `ILIKE` is `NOT LIKE` and `NOT ILIKE`, and
-    /// the negation of a negation is its operand.
+    /// The negation of `LIKE`, `ILIKE` and `IS JSON` is `NOT LIKE`, `NOT ILIKE`
+    /// and `IS NOT JSON`, and the negation of a negation is its operand.
     fn negation(&self, expr: &Expr) -> Result<Operand<'workspace, 'db, DB>, Error> {
         match strip_nesting(expr) {
             Expr::UnaryOp { op: UnaryOperator::Not, expr: negated } => {
@@ -1351,6 +1360,9 @@ where
             }
             Expr::ILike { negated, any: false, expr: text, pattern, escape_char: None } => {
                 self.like_operand(text, pattern, !*negated, true)
+            }
+            Expr::IsJson { expr: text, kind: None, unique_keys: None, negated } => {
+                self.json_test(text, !*negated)
             }
             _ => Ok(Self::not(self.negation_operand(expr)?)),
         }
@@ -1517,7 +1529,7 @@ where
         case_insensitive: bool,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
         let operator = if case_insensitive { "ILIKE" } else { "LIKE" };
-        let text = self.pattern_text(text, operator)?;
+        let text = self.text_operand(text, operator)?;
         let literal = self.pattern_literal(pattern)?;
         let like = LikePattern::parse(literal, case_insensitive)
             .ok_or_else(|| self.unsupported_pattern(pattern))?;
@@ -1557,7 +1569,7 @@ where
         op: &BinaryOperator,
         pattern: &Expr,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        let text = self.pattern_text(text, &op.to_string())?;
+        let text = self.text_operand(text, &op.to_string())?;
         let case_insensitive =
             matches!(op, BinaryOperator::PGRegexIMatch | BinaryOperator::PGRegexNotIMatch);
         let regex = RegexPattern::parse(self.pattern_literal(pattern)?, case_insensitive)
@@ -1580,7 +1592,7 @@ where
         escape: Option<&Expr>,
         negated: bool,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        let text = self.pattern_text(text, "SIMILAR TO")?;
+        let text = self.text_operand(text, "SIMILAR TO")?;
         let escape = match escape {
             None => Some('\\'),
             Some(escape_literal) => {
@@ -1598,9 +1610,46 @@ where
         Ok(self.regex_match(text, &regex, negated))
     }
 
-    /// Returns the text a pattern is matched against, refusing as an
+    /// Translates `IS JSON`, or `IS NOT JSON` when `negated`, NULL when the
+    /// text is NULL.
+    ///
+    /// The generated code deserializes the text into `serde::de::IgnoredAny`,
+    /// for which `serde_json` checks the syntax alone without a limit on
+    /// nesting, so it takes what PostgreSQL takes, numbers beyond the range of
+    /// `f64`, unpaired surrogates and repeated keys among them.
+    fn json_test(&self, text: &Expr, negated: bool) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let operator = if negated { "IS NOT JSON" } else { "IS JSON" };
+        let text = self.text_operand(text, operator)?;
+        let outcome = if negated {
+            quote! { is_err }
+        } else {
+            quote! { is_ok }
+        };
+        let reading = Reading::of(&text);
+        let parse = |json: TokenStream| {
+            quote! { ::serde_json::from_str::<::serde::de::IgnoredAny>(#json).#outcome() }
+        };
+        let tokens = if text.nullable {
+            let receiver = text.receiver();
+            let parsed = parse(reading.read(quote! { text }));
+            quote! { #receiver.map(|text| #parsed) }
+        } else {
+            parse(reading.read(text.receiver()))
+        };
+        Ok(Operand {
+            tokens,
+            binding: Binding::Postfix,
+            nullable: text.nullable,
+            by_reference: false,
+            borrowed: None,
+            ty: self.workspace.bool(),
+            columns: text.columns,
+        })
+    }
+
+    /// Returns the text operand of an operator on text, refusing as an
     /// unsupported `operator` a text that is not a Rust string.
-    fn pattern_text(
+    fn text_operand(
         &self,
         text: &Expr,
         operator: &str,
