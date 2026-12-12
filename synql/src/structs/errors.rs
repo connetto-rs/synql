@@ -150,6 +150,17 @@ pub enum Error {
         /// The parse error.
         source: toml::de::Error,
     },
+    #[error("The workspace manifest `{}` cannot be extended: {defect}", path.display())]
+    /// The workspace manifest which
+    /// [`SynQLBuilder::extend_workspace_toml`](crate::structs::SynQLBuilder::extend_workspace_toml)
+    /// extends is missing or holds an item the extension cannot extend.
+    UnextendableWorkspaceManifest {
+        /// Path of the workspace manifest.
+        path: std::path::PathBuf,
+        /// What makes the manifest unextendable.
+        #[source]
+        defect: WorkspaceManifestDefect,
+    },
     #[error("Schema lookup failed: {0}")]
     /// A schema object could not be resolved in the database.
     Lookup(#[from] sql_traits::errors::LookupError),
@@ -203,6 +214,37 @@ pub enum Error {
         /// The table generated on top of the base workspace.
         generated_table: String,
     },
+}
+
+/// What keeps a workspace manifest from being extended by
+/// [`SynQLBuilder::extend_workspace_toml`](crate::structs::SynQLBuilder::extend_workspace_toml).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WorkspaceManifestDefect {
+    /// The manifest does not exist.
+    #[error("it does not exist")]
+    Missing,
+    /// The manifest is not valid TOML.
+    #[error("it does not parse: {0}")]
+    Unparsable(#[from] toml_edit::TomlError),
+    /// The manifest has no `[workspace]` table.
+    #[error("it declares no `[workspace]` table")]
+    NoWorkspace,
+    /// `workspace.members` is something other than an array.
+    #[error("`workspace.members` is not an array")]
+    MembersNotArray,
+    /// `workspace.dependencies` is something other than a table.
+    #[error("`workspace.dependencies` is not a table")]
+    DependenciesNotTable,
+    /// A workspace dependency is neither a table nor a version string.
+    #[error("`workspace.dependencies.{0}` is neither a table nor a version")]
+    DependencyNotTableOrVersion(String),
+    /// The features of a workspace dependency are something other than an
+    /// array.
+    #[error("`workspace.dependencies.{0}.features` is not an array")]
+    FeaturesNotArray(String),
+    /// `patch` or `patch.crates-io` is something other than a table.
+    #[error("`patch.crates-io` is not a table")]
+    CratesIoPatchNotTable,
 }
 
 /// SQL constructs of a check constraint that have no Rust translation.

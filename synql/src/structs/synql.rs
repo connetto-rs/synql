@@ -10,6 +10,7 @@ use std::{
 use proc_macro2::TokenStream;
 
 mod builder;
+mod extend_toml;
 mod key_items;
 mod table_crates;
 mod write_crate_lib;
@@ -19,8 +20,8 @@ mod write_enum_crate;
 mod write_single_crate;
 mod write_sink_crate_lib;
 mod write_sink_crate_toml;
-use builder::CrateLayout;
 pub use builder::SynQLBuilder;
+use builder::{CrateLayout, WorkspaceToml};
 use sql_relations::prelude::TableLike;
 use sql_traits::{
     traits::{ColumnLike, DataTypeLike},
@@ -124,6 +125,16 @@ fn inherited_dependencies(manifest: &toml::Table) -> impl Iterator<Item = &str> 
         .map(|(name, _)| name.as_str())
 }
 
+/// The entries a generation writes into the workspace TOML.
+struct WorkspaceTomlEntries<'entries> {
+    /// Paths of the workspace members, relative to the workspace.
+    members: Vec<String>,
+    /// Entries of the `[workspace.dependencies]` section.
+    dependencies: Vec<Cow<'entries, TomlDependency>>,
+    /// Entries of the `[patch.crates-io]` section.
+    patches: Vec<Cow<'entries, TomlDependency>>,
+}
+
 /// Struct representing a SQL workspace.
 pub struct SynQL<'db, DB: SynQLDatabaseLike> {
     /// The underlying database which will be used to generate the workspace.
@@ -152,8 +163,8 @@ pub struct SynQL<'db, DB: SynQLDatabaseLike> {
     license: Option<String>,
     /// URL of the repository every generated crate inherits.
     repository: Option<String>,
-    /// Whether to also generate the workspace TOML.
-    generate_workspace_toml: bool,
+    /// What the generation writes of the workspace TOML.
+    workspace_toml: WorkspaceToml,
     /// Whether to also generate the rustfmt configuration file.
     generate_rustfmt: bool,
     /// Whether every generated model derives diesel's `QueryableByName`.
@@ -313,19 +324,38 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         Ok(joinable_tables)
     }
 
-    /// Returns the names of the workspace dependencies the members inherit,
-    /// or `None` when the manifest of a member does not exist yet.
+    /// Returns the paths of the [`member`](SynQLBuilder::member)s, relative
+    /// to the workspace.
     ///
     /// # Errors
     ///
-    /// Returns an error if a member has no path, or if the manifest of a
-    /// member cannot be read or does not parse.
-    fn member_inherited_dependencies(&self) -> Result<Option<HashSet<String>>, crate::Error> {
+    /// Returns [`Error::WorkspaceMemberWithoutPath`](crate::Error::WorkspaceMemberWithoutPath)
+    /// for the first member without a path.
+    fn member_paths(&self) -> Result<Vec<&str>, crate::Error> {
+        self.members
+            .iter()
+            .map(|member| {
+                member.get_path().ok_or_else(|| {
+                    crate::Error::WorkspaceMemberWithoutPath(member.name().to_owned())
+                })
+            })
+            .collect()
+    }
+
+    /// Returns the names of the workspace dependencies the members at
+    /// `member_paths` inherit, or `None` when the manifest of a member does
+    /// not exist yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the manifest of a member cannot be read or does
+    /// not parse.
+    fn member_inherited_dependencies(
+        &self,
+        member_paths: &[&str],
+    ) -> Result<Option<HashSet<String>>, crate::Error> {
         let mut inherited = HashSet::new();
-        for member in &self.members {
-            let Some(path) = member.get_path() else {
-                return Err(crate::Error::WorkspaceMemberWithoutPath(member.name().to_owned()));
-            };
+        for path in member_paths {
             let manifest_path = self.path.join(path).join("Cargo.toml");
             let manifest = match std::fs::read_to_string(&manifest_path) {
                 Ok(manifest) => manifest,
@@ -340,58 +370,21 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         Ok(Some(inherited))
     }
 
-    /// Writes the workspace TOML. `member_dependencies` holds the names of the
-    /// workspace dependencies the generated crates declare. A member or an
-    /// external crate is declared only when a generated crate or a member
-    /// inherits it, and while the manifest of a member does not exist yet
-    /// every member and every crate registered with
-    /// [`external_crate`](SynQLBuilder::external_crate) is declared too.
+    /// Returns the paths of the members of the workspace relative to it,
+    /// `member_paths` first and then those of the generated crates, whose
+    /// table crates hold `crates`.
     ///
     /// # Errors
     ///
-    /// Returns an error if writing to the file fails, if the manifest of a
-    /// member cannot be read or does not parse, or if the tables cannot be
-    /// resolved in the database.
-    #[allow(clippy::too_many_lines)]
-    fn write_toml(
+    /// Returns an error if the tables cannot be resolved in the database.
+    fn workspace_member_paths(
         &self,
         workspace: &Workspace,
-        member_dependencies: &HashSet<String>,
-    ) -> Result<(), crate::Error> {
-        use std::io::Write;
+        member_paths: &[&str],
+        crates: &[Vec<&DB::Table>],
+    ) -> Result<Vec<String>, crate::Error> {
+        let mut members: Vec<String> = member_paths.iter().copied().map(str::to_owned).collect();
 
-        let member_inherited_dependencies = self.member_inherited_dependencies()?;
-        let is_inherited = |name: &str| {
-            member_dependencies.contains(name)
-                || member_inherited_dependencies
-                    .as_ref()
-                    .is_some_and(|inherited| inherited.contains(name))
-        };
-        let unknown_member_dependencies = member_inherited_dependencies.is_none();
-
-        let toml_path = self.path.join("Cargo.toml");
-        let mut buffer = std::fs::File::create(toml_path)?;
-
-        // Write [workspace] section
-        writeln!(buffer, "[workspace]")?;
-        writeln!(buffer, "resolver = \"2\"")?;
-
-        // Write members array
-        let mut wrote = false;
-        write!(buffer, "members = [")?;
-
-        for member in &self.members {
-            if wrote {
-                write!(buffer, ", ")?;
-            }
-            let Some(path) = member.get_path() else {
-                return Err(crate::Error::WorkspaceMemberWithoutPath(member.name().to_owned()));
-            };
-            write!(buffer, "\"{path}\"")?;
-            wrote = true;
-        }
-
-        let crates = self.crates(workspace)?;
         let mut generated_paths = Vec::new();
         if workspace.is_single_crate() {
             generated_paths.push(Self::single_crate_relative_path(workspace));
@@ -408,81 +401,74 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
                 );
             }
         }
-        for crate_path in generated_paths {
-            if wrote {
-                write!(buffer, ", ")?;
-            }
-            write!(buffer, "\"{}\"", crate_path.display())?;
-            wrote = true;
-        }
-
         if let Some(sink_crate_name) = &self.sink_crate_name {
-            if wrote {
-                write!(buffer, ", ")?;
-            }
-            write!(buffer, "\"{}\"", workspace.crate_base_path().join(sink_crate_name).display())?;
+            generated_paths.push(workspace.crate_base_path().join(sink_crate_name));
         }
-
         if let Some(prefix) = &self.dag_sink_crate_prefix {
             for root_table in self.database.root_tables()? {
-                if !self.is_generated(root_table)? {
-                    continue;
+                if self.is_generated(root_table)? {
+                    generated_paths.push(
+                        workspace
+                            .crate_base_path()
+                            .join(format!("{prefix}{}", root_table.table_snake_name())),
+                    );
                 }
-                let root_name = root_table.table_snake_name();
-                let sink_crate_name = format!("{prefix}{root_name}");
-                if wrote {
-                    write!(buffer, ", ")?;
-                }
-                write!(
-                    buffer,
-                    "\"{}\"",
-                    workspace.crate_base_path().join(sink_crate_name).display()
-                )?;
-                wrote = true;
             }
         }
+        members.extend(generated_paths.iter().map(|path| path.display().to_string()));
+        Ok(members)
+    }
 
-        writeln!(buffer, "]")?;
-        writeln!(buffer)?;
+    /// Returns the entries the generation writes into the workspace TOML.
+    /// `member_dependencies` holds the names of the workspace dependencies
+    /// the generated crates declare. A member or an external crate is
+    /// declared only when a generated crate or a member inherits it, and
+    /// while the manifest of a member does not exist yet every member and
+    /// every crate registered with
+    /// [`external_crate`](SynQLBuilder::external_crate) is declared too.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a member has no path, if the manifest of a member
+    /// cannot be read or does not parse, or if the tables cannot be resolved
+    /// in the database.
+    fn workspace_toml_entries<'entries>(
+        &'entries self,
+        workspace: &'entries Workspace,
+        member_dependencies: &HashSet<String>,
+    ) -> Result<WorkspaceTomlEntries<'entries>, crate::Error> {
+        let member_paths = self.member_paths()?;
+        let member_inherited_dependencies = self.member_inherited_dependencies(&member_paths)?;
+        let is_inherited = |name: &str| {
+            member_dependencies.contains(name)
+                || member_inherited_dependencies
+                    .as_ref()
+                    .is_some_and(|inherited| inherited.contains(name))
+        };
+        let unknown_member_dependencies = member_inherited_dependencies.is_none();
+        let crates = self.crates(workspace)?;
+        let members = self.workspace_member_paths(workspace, &member_paths, &crates)?;
 
-        // Write [workspace.package] section
-        writeln!(buffer, "[workspace.package]")?;
-        writeln!(buffer, "edition = \"{}\"", self.edition)?;
-        if let Some(license) = workspace.license() {
-            writeln!(buffer, "license = {}", toml_string(license))?;
-        }
-        if let Some(repository) = workspace.repository() {
-            writeln!(buffer, "repository = {}", toml_string(repository))?;
-        }
-        writeln!(buffer)?;
-
-        // Write [workspace.dependencies] section
-        writeln!(buffer, "[workspace.dependencies]")?;
-
-        for member in &self.members {
-            if unknown_member_dependencies || is_inherited(member.name()) {
-                writeln!(buffer, "{member}")?;
-            }
-        }
-
-        // Write internal crate dependencies
+        let mut dependencies: Vec<Cow<'entries, TomlDependency>> = self
+            .members
+            .iter()
+            .filter(|member| unknown_member_dependencies || is_inherited(member.name()))
+            .map(Cow::Borrowed)
+            .collect();
         if workspace.is_single_crate() {
-            let single_crate = workspace.member_dependency(
+            dependencies.push(Cow::Owned(workspace.member_dependency(
                 workspace.name().to_owned(),
                 &Self::single_crate_relative_path(workspace),
-            );
-            writeln!(buffer, "{single_crate}")?;
+            )));
         } else {
-            for tables in &crates {
-                writeln!(buffer, "{}", tables[0].crate_dependency(workspace))?;
-            }
-            for user_defined_type in self.enum_types(workspace) {
-                writeln!(buffer, "{}", user_defined_type.enum_crate_dependency(workspace))?;
-            }
+            dependencies.extend(
+                crates.iter().map(|tables| Cow::Owned(tables[0].crate_dependency(workspace))),
+            );
+            dependencies.extend(self.enum_types(workspace).map(|user_defined_type| {
+                Cow::Owned(user_defined_type.enum_crate_dependency(workspace))
+            }));
         }
-        for dependency in self.base_dependencies(workspace)? {
-            writeln!(buffer, "{dependency}")?;
-        }
+        dependencies.extend(self.base_dependencies(workspace)?.into_iter().map(Cow::Owned));
 
         let declared_crates = workspace
             .external_crates()
@@ -493,18 +479,17 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
                             && self.external_crates.contains(external_crate))
             })
             .collect::<Vec<_>>();
-        for external_crate in &declared_crates {
+        dependencies.extend(declared_crates.iter().copied().map(|external_crate| {
             let dependency: &TomlDependency = external_crate.as_ref();
             if self.forwards_sqlite(workspace, external_crate) {
-                writeln!(buffer, "{}", dependency.clone().without_feature("sqlite"))?;
+                Cow::Owned(dependency.clone().without_feature("sqlite"))
             } else {
-                writeln!(buffer, "{dependency}")?;
+                Cow::Borrowed(dependency)
             }
-        }
-        writeln!(buffer)?;
+        }));
 
         // Registered crates stay patched for their crates.io dependents.
-        let mut patches = workspace
+        let patches = workspace
             .external_crates()
             .filter(|external_crate| {
                 declared_crates.contains(external_crate)
@@ -519,10 +504,51 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
             })
             .map(Cow::Owned)
             .chain(self.crates_io_patches.iter().map(Cow::Borrowed))
-            .peekable();
-        if patches.peek().is_some() {
+            .collect();
+
+        Ok(WorkspaceTomlEntries { members, dependencies, patches })
+    }
+
+    /// Writes the workspace TOML holding `entries`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if writing to the file fails.
+    fn write_toml(
+        &self,
+        workspace: &Workspace,
+        entries: &WorkspaceTomlEntries<'_>,
+    ) -> Result<(), crate::Error> {
+        use std::io::Write;
+
+        let mut buffer = std::fs::File::create(self.path.join("Cargo.toml"))?;
+
+        writeln!(buffer, "[workspace]")?;
+        writeln!(buffer, "resolver = \"2\"")?;
+        let members: Vec<String> =
+            entries.members.iter().map(|member| toml_string(member)).collect();
+        writeln!(buffer, "members = [{}]", members.join(", "))?;
+        writeln!(buffer)?;
+
+        writeln!(buffer, "[workspace.package]")?;
+        writeln!(buffer, "edition = \"{}\"", self.edition)?;
+        if let Some(license) = workspace.license() {
+            writeln!(buffer, "license = {}", toml_string(license))?;
+        }
+        if let Some(repository) = workspace.repository() {
+            writeln!(buffer, "repository = {}", toml_string(repository))?;
+        }
+        writeln!(buffer)?;
+
+        writeln!(buffer, "[workspace.dependencies]")?;
+        for dependency in &entries.dependencies {
+            writeln!(buffer, "{dependency}")?;
+        }
+        writeln!(buffer)?;
+
+        if !entries.patches.is_empty() {
             writeln!(buffer, "[patch.crates-io]")?;
-            for patch in patches {
+            for patch in &entries.patches {
                 writeln!(buffer, "{patch}")?;
             }
             writeln!(buffer)?;
@@ -697,8 +723,10 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
     ///
     /// Returns an error if the workspace cannot be written to disk, if the
     /// schema cannot be resolved, if a column is a `TIMESTAMP` without
-    /// time zone, if the schema does not extend the base workspace, or if
-    /// tables reference each other in a cycle and the workspace is not a
+    /// time zone, if the schema does not extend the base workspace, if the
+    /// workspace TOML to [extend](SynQLBuilder::extend_workspace_toml) is
+    /// missing or holds an item it cannot extend, or if tables reference
+    /// each other in a cycle and the workspace is not a
     /// [`single_crate`](SynQLBuilder::single_crate).
     pub fn generate(&self) -> Result<TimeTracker, crate::Error> {
         let single_crate = self.layout == CrateLayout::Single;
@@ -958,9 +986,14 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
             }
         }
 
-        if self.generate_workspace_toml {
+        if self.workspace_toml != WorkspaceToml::Untouched {
             let workspace_toml_task = Task::new("workspace_toml");
-            self.write_toml(&workspace, &member_dependencies)?;
+            let entries = self.workspace_toml_entries(&workspace, &member_dependencies)?;
+            if self.workspace_toml == WorkspaceToml::Generated {
+                self.write_toml(&workspace, &entries)?;
+            } else {
+                self.extend_toml(&entries)?;
+            }
             time_tracker.add_or_extend_completed_task(workspace_toml_task);
         }
 
