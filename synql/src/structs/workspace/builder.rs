@@ -220,6 +220,12 @@ impl WorkspaceBuilder {
         self.external_crate(ExternalCrate::regex())
     }
 
+    /// Adds the `sql-values` external crate to the workspace.
+    #[must_use]
+    pub fn sql_values(self) -> Self {
+        self.external_crate(ExternalCrate::sql_values())
+    }
+
     /// Adds the `validation_errors` external crate to the workspace.
     #[must_use]
     pub fn validation_errors(self) -> Self {

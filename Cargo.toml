@@ -4,6 +4,7 @@ members = ["synql", "sql_relations"]
 
 [workspace.dependencies]
 sql-traits = {git = "https://github.com/connetto-rs/sql-traits", branch = "main" }
+sqlparser-expr-eval = { git = "https://github.com/connetto-rs/sqlparser-expr-eval", branch = "main", default-features = false }
 geometric-traits = { version = "0.2.4", default-features = false, features = ["alloc"] }
 sql_relations = { path = "sql_relations" }
 syn = { version = "2.0", features = ["full", "visit-mut", "extra-traits"] }

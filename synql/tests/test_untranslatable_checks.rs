@@ -190,6 +190,16 @@ fn operators_need_operands_of_their_kind() {
         UnsupportedCheck::Cast(_)
     ));
     assert!(matches!(
+        unsupported_reason(
+            "CREATE TABLE t (id INT PRIMARY KEY, x DOUBLE PRECISION, CHECK (x::numeric < 1));"
+        ),
+        UnsupportedCheck::Cast(cast) if cast == "x::NUMERIC"
+    ));
+    assert!(matches!(
+        unsupported_reason("CREATE TABLE t (id INT PRIMARY KEY, b BIGINT, CHECK (b::int > 0));"),
+        UnsupportedCheck::Cast(cast) if cast == "b::INT"
+    ));
+    assert!(matches!(
         unsupported_reason("CREATE TABLE t (id INT PRIMARY KEY, a INT, CHECK (NOT a));"),
         UnsupportedCheck::Operator(operator) if operator == "NOT"
     ));

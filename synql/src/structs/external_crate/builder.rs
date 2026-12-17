@@ -130,6 +130,13 @@ impl ExternalCrateBuilder {
         Ok(self)
     }
 
+    /// Sets whether the crate is compiled with its default features.
+    #[must_use]
+    pub fn default_features(mut self, default_features: bool) -> Self {
+        self.dependency = self.dependency.default_features(default_features);
+        self
+    }
+
     /// Adds a feature to the crate.
     ///
     /// # Arguments

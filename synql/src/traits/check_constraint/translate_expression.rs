@@ -10,7 +10,7 @@ use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use sql_traits::{
     errors::{LookupError, ObjectKind},
-    structs::IdentifierCase,
+    structs::{ExpressionContext, ExpressionScope, IdentifierCase, OperandType},
     traits::{CheckConstraintLike, ColumnLike, DataTypeLike, DatabaseLike, TableLike},
     utils::normalize_postgres_type,
 };
@@ -18,6 +18,7 @@ use sqlparser::ast::{
     BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArguments, Ident, InTarget, Interval, UnaryOperator, Value, ValueWithSpan,
 };
+use sqlparser_expr_eval::{builtin_type, sql_values::postgres::BuiltinType, syntax::unnest};
 
 use super::{
     interval::fixed_microseconds, like_pattern::LikePattern, regex_pattern::RegexPattern,
@@ -171,14 +172,6 @@ fn call_arguments(function: &Function) -> &[FunctionArg] {
     }
 }
 
-/// Returns the inner expression of any parenthesised expression.
-fn strip_nesting(expr: &Expr) -> &Expr {
-    match expr {
-        Expr::Nested(inner) => strip_nesting(inner),
-        _ => expr,
-    }
-}
-
 /// Returns whether the call is to the named SQL function.
 fn is_call_to(function: &Function, name: &str) -> bool {
     function.name.to_string().eq_ignore_ascii_case(name)
@@ -186,14 +179,14 @@ fn is_call_to(function: &Function, name: &str) -> bool {
 
 /// Returns whether the expression is a call to SQL's `now`.
 fn is_now(expr: &Expr) -> bool {
-    matches!(strip_nesting(expr), Expr::Function(function) if is_call_to(function, "now"))
+    matches!(unnest(expr), Expr::Function(function) if is_call_to(function, "now"))
 }
 
 /// Returns whether the expression is an interval, written `INTERVAL '…'` or
 /// cast to `interval`.
 fn is_interval(expr: &Expr) -> bool {
     matches!(
-        strip_nesting(expr),
+        unnest(expr),
         Expr::Interval(_) | Expr::Cast { data_type: DataType::Interval { .. }, .. }
     )
 }
@@ -201,7 +194,7 @@ fn is_interval(expr: &Expr) -> bool {
 /// Returns the text of an interval written `INTERVAL '…'` or `'…'::interval`,
 /// without fields or precision.
 fn interval_text(expr: &Expr) -> Option<&str> {
-    let text = match strip_nesting(expr) {
+    let text = match unnest(expr) {
         Expr::Interval(Interval {
             value,
             leading_field: None,
@@ -227,7 +220,7 @@ fn interval_text(expr: &Expr) -> Option<&str> {
 /// Splits `now() + interval`, `interval + now()` and `now() - interval` into
 /// the call to `now`, the interval and whether the interval is subtracted.
 fn now_shift(expr: &Expr) -> Option<(&Function, &Expr, bool)> {
-    let Expr::BinaryOp { left, op, right } = strip_nesting(expr) else {
+    let Expr::BinaryOp { left, op, right } = unnest(expr) else {
         return None;
     };
     let (now, interval, subtracted) = match op {
@@ -236,7 +229,7 @@ fn now_shift(expr: &Expr) -> Option<(&Function, &Expr, bool)> {
         BinaryOperator::Minus if is_interval(right) => (left, right, true),
         _ => return None,
     };
-    match strip_nesting(now) {
+    match unnest(now) {
         Expr::Function(function) if is_call_to(function, "now") => {
             Some((function, interval, subtracted))
         }
@@ -303,10 +296,94 @@ impl Reading {
     }
 }
 
+/// The conversion of a value cast to another built-in type, as the generated
+/// code applies it.
+#[derive(Clone, Copy)]
+pub(super) enum Conversion {
+    /// The value unchanged, cast to its own type or to a wider integer type.
+    Unchanged,
+    /// A `real` or `double precision` rounded half to even to an integer
+    /// type, refusing a value beyond the type, by `sql_values` at run time.
+    FloatToInteger {
+        /// The `sql_values::postgres` type of the float, `PgFloat4` or
+        /// `PgFloat8`.
+        float: &'static str,
+        /// The `sql_values::postgres::IntegerType` variant of the target.
+        integer: &'static str,
+    },
+}
+
+impl Conversion {
+    /// Returns the conversion of a cast from `source` to `target`, or `None`
+    /// for a cast the generated code does not apply.
+    fn between(source: BuiltinType, target: BuiltinType) -> Option<Self> {
+        let width = |ty| {
+            match ty {
+                BuiltinType::Smallint => Some(16),
+                BuiltinType::Integer => Some(32),
+                BuiltinType::Bigint => Some(64),
+                _ => None,
+            }
+        };
+        if source == target
+            || width(source).zip(width(target)).is_some_and(|(source, target)| source <= target)
+        {
+            return Some(Self::Unchanged);
+        }
+        let float = match source {
+            BuiltinType::Real => "PgFloat4",
+            BuiltinType::DoublePrecision => "PgFloat8",
+            _ => return None,
+        };
+        let integer = match target {
+            BuiltinType::Smallint => "Smallint",
+            BuiltinType::Integer => "Integer",
+            BuiltinType::Bigint => "Bigint",
+            _ => return None,
+        };
+        Some(Self::FloatToInteger { float, integer })
+    }
+
+    /// Returns whether the generated code applies the conversion through the
+    /// `sql-values` crate.
+    pub(super) fn uses_sql_values(self) -> bool {
+        matches!(self, Self::FloatToInteger { .. })
+    }
+}
+
+/// Returns the conversion of the cast of `operand` to `data_type` in a check
+/// of `table`, or `None` when the generated code does not apply it.
+///
+/// # Errors
+///
+/// Returns the lookup errors typing `operand` runs into.
+pub(super) fn cast_conversion<DB: DatabaseLike>(
+    operand: &Expr,
+    data_type: &DataType,
+    table: &DB::Table,
+    database: &DB,
+) -> Result<Option<Conversion>, LookupError> {
+    let Some(target) = builtin_type(data_type) else {
+        return Ok(None);
+    };
+    let scope = ExpressionScope::Table(table);
+    let context =
+        ExpressionContext::for_expression(operand, &scope, database, database.identifier_case())?;
+    let OperandType::Known { type_name, typmod } = context.type_of(operand)? else {
+        return Ok(None);
+    };
+    if type_name.schema() != Some("pg_catalog") {
+        return Ok(None);
+    }
+    let source = BuiltinType::from_catalog_name(type_name.name())
+        .and_then(|source| typmod.map_or(Some(source), |typmod| source.with_typmod(typmod)));
+    Ok(source.and_then(|source| Conversion::between(source, target)))
+}
+
 /// Returns whether the expression takes its type from the other operand, as
 /// a literal or `now()`, shifted by an interval or not, does.
 fn takes_type_hint(expr: &Expr) -> bool {
-    matches!(strip_nesting(expr), Expr::Value(_)) || is_now(expr) || now_shift(expr).is_some()
+    matches!(unnest(expr), Expr::Value(_)) || is_now(expr) || now_shift(expr).is_some()
 }
 
 /// A SQL comparison operator.
@@ -412,7 +489,7 @@ fn boolean_literal_comparison<'expr>(
         BinaryOperator::NotEq => false,
         _ => return None,
     };
-    let (expr, literal) = match (strip_nesting(left), strip_nesting(right)) {
+    let (expr, literal) = match (unnest(left), unnest(right)) {
         (_, Expr::Value(ValueWithSpan { value: Value::Boolean(literal), .. })) => (left, *literal),
         (Expr::Value(ValueWithSpan { value: Value::Boolean(literal), .. }), _) => (right, *literal),
         _ => return None,
@@ -425,7 +502,7 @@ fn row_operands<'expr>(
     left: &'expr Expr,
     right: &'expr Expr,
 ) -> Option<(&'expr [Expr], &'expr [Expr])> {
-    match (strip_nesting(left), strip_nesting(right)) {
+    match (unnest(left), unnest(right)) {
         (Expr::Tuple(left), Expr::Tuple(right)) => Some((left, right)),
         _ => None,
     }
@@ -541,7 +618,7 @@ where
         if let Some(check) = self.map_expr_to_validation_error(expr)? {
             return Ok(check);
         }
-        if let Expr::Function(function) = strip_nesting(expr) {
+        if let Expr::Function(function) = unnest(expr) {
             return self.validation_call(function);
         }
 
@@ -577,7 +654,7 @@ where
         expr: &Expr,
         operand: &Operand<'workspace, 'db, DB>,
     ) -> Result<TokenStream, Error> {
-        if let Expr::UnaryOp { op: UnaryOperator::Not, expr: negated } = strip_nesting(expr) {
+        if let Expr::UnaryOp { op: UnaryOperator::Not, expr: negated } = unnest(expr) {
             let negated = self.operand(negated, None)?;
             if negated.binding != Binding::Block {
                 return Ok(negated.tokens);
@@ -585,18 +662,16 @@ where
         }
         // `NOT BETWEEN` is FALSE when the value is neither below the lower
         // bound nor above the upper bound.
-        if let Expr::Between { expr: value, negated: true, low, high } = strip_nesting(expr) {
+        if let Expr::Between { expr: value, negated: true, low, high } = unnest(expr) {
             let not_below = self.negated_comparison(value, Comparison::Lt, low)?;
             let not_above = self.negated_comparison(value, Comparison::Gt, high)?;
             return Ok(quote! { #not_below && #not_above });
         }
         // `IS JSON` is FALSE when `IS NOT JSON` is TRUE, and the reverse.
-        if let Expr::IsJson { expr: text, kind: None, unique_keys: None, negated } =
-            strip_nesting(expr)
-        {
+        if let Expr::IsJson { expr: text, kind: None, unique_keys: None, negated } = unnest(expr) {
             return Ok(self.json_test(text, !*negated)?.tokens);
         }
-        if let Expr::BinaryOp { left, op, right } = strip_nesting(expr) {
+        if let Expr::BinaryOp { left, op, right } = unnest(expr) {
             if let Some((inner, holds_when_true)) = boolean_literal_comparison(left, op, right) {
                 let inner_operand = self.operand(inner, None)?;
                 return if holds_when_true {
@@ -673,7 +748,7 @@ where
         right: &'expr Expr,
         right_operand: &Operand<'workspace, 'db, DB>,
     ) -> Option<(&'expr Function, bool)> {
-        let (length, comparison, bound) = match (strip_nesting(left), strip_nesting(right)) {
+        let (length, comparison, bound) = match (unnest(left), unnest(right)) {
             (Expr::Function(length), _) => (length, comparison, right_operand),
             (_, Expr::Function(length)) => (length, comparison.swapped(), left_operand),
             _ => return None,
@@ -1203,12 +1278,16 @@ where
                 if let Expr::Value(ValueWithSpan {
                     value: value @ Value::SingleQuotedString(string),
                     ..
-                }) = strip_nesting(inner)
-                    && let Some(ty) = self.cast_type(data_type)
+                }) = unnest(inner)
                 {
-                    return Ok(Self::literal_operand(self.typed_string(value, string, ty)?, ty));
+                    return match self.cast_type(data_type) {
+                        Some(ty) => {
+                            Ok(Self::literal_operand(self.typed_string(value, string, ty)?, ty))
+                        }
+                        None => self.operand(inner, type_hint),
+                    };
                 }
-                self.operand(inner, type_hint)
+                self.cast(expr, inner, data_type, type_hint)
             }
             Expr::Cast { .. } => Err(self.unsupported(UnsupportedCheck::Cast(expr.to_string()))),
             Expr::Identifier(ident) => self.column_operand(self.column(&ident.value)?),
@@ -1327,6 +1406,66 @@ where
         }
     }
 
+    /// Translates `cast`, the cast of `operand` to `data_type`, applying the
+    /// conversion PostgreSQL applies, NULL when the operand is NULL.
+    ///
+    /// A conversion that fails returns its error from the generated
+    /// validation, as PostgreSQL raises it.
+    fn cast(
+        &self,
+        cast: &Expr,
+        operand: &Expr,
+        data_type: &DataType,
+        type_hint: Option<ExternalTypeRef<'workspace>>,
+    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let unsupported = || self.unsupported(UnsupportedCheck::Cast(cast.to_string()));
+        let conversion = cast_conversion(operand, data_type, self.table()?, self.database)?
+            .ok_or_else(unsupported)?;
+        let Conversion::FloatToInteger { float, integer } = conversion else {
+            return self.operand(operand, type_hint);
+        };
+        let ty = self.cast_type(data_type).ok_or_else(unsupported)?;
+        let value = self.operand(operand, None)?;
+        let table_name = self.table_name()?;
+        let fields = self.column_names(&value.columns)?;
+        let narrowed = (integer != "Bigint").then(|| {
+            let rust_type = ty.rust_type();
+            quote! {
+                .map(|rounded| #rust_type::try_from(rounded).expect("sql-values rounds within the integer type"))
+            }
+        });
+        let (float, integer) = (format_ident!("{float}"), format_ident!("{integer}"));
+        let convert = |float_value: &TokenStream| {
+            quote! {
+                ::sql_values::postgres::#float::from(#float_value)
+                    .to_integer(::sql_values::postgres::IntegerType::#integer)
+                    #narrowed
+                    .map_err(|error| ::validation_errors::ValidationError::generic(
+                        #table_name,
+                        vec![#(#fields),*],
+                        Box::new(error),
+                    ))
+            }
+        };
+        let tokens = if value.nullable {
+            let receiver = value.receiver();
+            let converted = convert(&quote! { value });
+            quote! { #receiver.map(|value| #converted).transpose()? }
+        } else {
+            let converted = convert(&value.tokens);
+            quote! { #converted? }
+        };
+        Ok(Operand {
+            tokens,
+            binding: Binding::Postfix,
+            nullable: value.nullable,
+            by_reference: false,
+            borrowed: None,
+            ty,
+            columns: value.columns,
+        })
+    }
+
     /// Translates the comparison of two expressions, NULL when either is
     /// NULL, comparing a `String` computed by a function as `&str` and
     /// integers of different types by value.
@@ -1356,7 +1495,7 @@ where
     /// The negation of `LIKE`, `ILIKE` and `IS JSON` is `NOT LIKE`, `NOT ILIKE`
     /// and `IS NOT JSON`, and the negation of a negation is its operand.
     fn negation(&self, expr: &Expr) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        match strip_nesting(expr) {
+        match unnest(expr) {
             Expr::UnaryOp { op: UnaryOperator::Not, expr: negated } => {
                 self.negation_operand(negated)
             }
@@ -1714,7 +1853,7 @@ where
     /// Returns the text of the literal pattern of `LIKE`, `ILIKE`, a regular
     /// expression match or `SIMILAR TO`, or of the escape of `SIMILAR TO`.
     fn pattern_literal<'pattern>(&self, pattern: &'pattern Expr) -> Result<&'pattern str, Error> {
-        match strip_nesting(pattern) {
+        match unnest(pattern) {
             Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(literal), .. }) => {
                 Ok(literal)
             }
@@ -1901,7 +2040,11 @@ where
     }
 
     /// Builds an expression applying `body` to the call of the function on
-    /// its arguments, mapped over the arguments that may be NULL.
+    /// its arguments, mapped over the arguments when any may be NULL.
+    ///
+    /// Every argument is evaluated before the mapping, so the error of an
+    /// argument that cannot be NULL is returned even when another is NULL,
+    /// as PostgreSQL evaluates every argument before the call.
     ///
     /// Returns the expression and whether it is mapped over an `Option`.
     fn map_call(
@@ -1909,25 +2052,31 @@ where
         arguments: &[Operand<'workspace, 'db, DB>],
         body: impl Fn(TokenStream) -> TokenStream,
     ) -> (TokenStream, bool) {
+        let mapped = arguments.iter().any(|argument| argument.nullable);
         let mut call_arguments = Vec::with_capacity(arguments.len());
         let mut zipped: Option<(TokenStream, TokenStream)> = None;
         for (index, argument) in arguments.iter().enumerate() {
-            call_arguments.push(if argument.nullable {
-                let binding = format_ident!("argument{index}");
-                zipped = Some(match zipped {
-                    None => (quote! { #binding }, argument.receiver()),
-                    Some((pattern, option)) => {
-                        let tokens = &argument.tokens;
-                        (quote! { (#pattern, #binding) }, quote! { #option.zip(#tokens) })
-                    }
-                });
-                if argument.by_reference {
-                    quote! { #binding }
-                } else {
-                    quote! { &#binding }
-                }
+            if !mapped {
+                call_arguments.push(argument.reference());
+                continue;
+            }
+            let binding = format_ident!("argument{index}");
+            let option = if argument.nullable {
+                if zipped.is_none() { argument.receiver() } else { argument.tokens.clone() }
             } else {
-                argument.reference()
+                let reference = argument.reference();
+                quote! { Some(#reference) }
+            };
+            zipped = Some(match zipped {
+                None => (quote! { #binding }, option),
+                Some((pattern, previous)) => {
+                    (quote! { (#pattern, #binding) }, quote! { #previous.zip(#option) })
+                }
+            });
+            call_arguments.push(if argument.nullable && !argument.by_reference {
+                quote! { &#binding }
+            } else {
+                quote! { #binding }
             });
         }
         let call = body(quote! { #path(#(#call_arguments),*) });

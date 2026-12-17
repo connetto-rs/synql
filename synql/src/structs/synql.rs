@@ -790,6 +790,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
             .serde()
             .serde_json()
             .regex()
+            .sql_values()
             .validation_errors()
             .sqlitegis(maximum_number_of_columns)
             .diesel_builders(maximum_number_of_columns_in_builder)

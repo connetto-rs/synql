@@ -15,6 +15,7 @@ const SCHEMA: &str = "
 CREATE FUNCTION is_lowercase(TEXT) RETURNS BOOLEAN AS 'SELECT $1 = lower($1)' LANGUAGE SQL;
 CREATE FUNCTION is_shorter(TEXT, TEXT) RETURNS BOOLEAN AS 'SELECT length($1) < length($2)' LANGUAGE SQL;
 CREATE FUNCTION is_positive(INT) RETURNS BOOLEAN AS 'SELECT $1 > 0' LANGUAGE SQL;
+CREATE FUNCTION is_ordered(INT, INT) RETURNS BOOLEAN AS 'SELECT $1 <= $2' LANGUAGE SQL;
 CREATE TABLE ranges (
     id INT PRIMARY KEY,
     low INT NOT NULL,
@@ -329,6 +330,26 @@ CREATE TABLE limits (
     CHECK (length(note) <= note_cap),
     CHECK (used <= budget)
 );
+CREATE TABLE conversions (
+    id INT PRIMARY KEY,
+    rounded DOUBLE PRECISION NOT NULL CHECK (rounded::integer = 2),
+    small REAL CHECK (small::smallint <> 0),
+    tally DOUBLE PRECISION,
+    cap INT NOT NULL,
+    CHECK (tally::bigint <= cap)
+);
+CREATE TABLE bounds (
+    id INT PRIMARY KEY,
+    capped DOUBLE PRECISION NOT NULL,
+    ceiling INT,
+    CHECK (is_ordered(capped::integer, ceiling))
+);
+CREATE TABLE flagged_bounds (
+    id INT PRIMARY KEY,
+    capped DOUBLE PRECISION NOT NULL,
+    ceiling INT,
+    CHECK (is_ordered(capped::integer, ceiling) = true)
+);
 CREATE TABLE payloads (
     id INT PRIMARY KEY,
     body TEXT NOT NULL CHECK (body IS JSON),
@@ -395,6 +416,15 @@ pub fn is_positive(value: &i32) -> Result<(), Rejected> {
 pub fn is_even(value: &i32) -> Result<(), Rejected> {
     if *value % 2 == 0 { Ok(()) } else { Err(Rejected("not even")) }
 }
+
+/// Rejects a first integer above the second.
+///
+/// # Errors
+///
+/// Returns [`Rejected`] when `first` is above `second`.
+pub fn is_ordered(first: &i32, second: &i32) -> Result<(), Rejected> {
+    if first <= second { Ok(()) } else { Err(Rejected("not ordered")) }
+}
 "#;
 
 const ASSERTIONS_MANIFEST: &str = r#"[package]
@@ -440,6 +470,9 @@ synql-check-translation-syntaxes.workspace = true
 synql-check-translation-similars.workspace = true
 synql-check-translation-limits.workspace = true
 synql-check-translation-payloads.workspace = true
+synql-check-translation-conversions.workspace = true
+synql-check-translation-bounds.workspace = true
+synql-check-translation-flagged_bounds.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 serde_json.workspace = true
@@ -1596,6 +1629,73 @@ fn lengths_compare_with_integer_columns_by_value() {
         Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeSmallerThan(..))
     ));
 }
+
+#[test]
+fn float_casts_to_integers_round_half_to_even_and_refuse_values_beyond_the_type() {
+    use synql_check_translation_conversions::conversions;
+    type Conversions = <conversions::table as TableExt>::NewValues;
+    let rounded =
+        |value: f64| <Conversions as ValidateColumn<conversions::rounded>>::validate_column(&value);
+    assert!(rounded(1.6).is_ok());
+    assert!(rounded(2.5).is_ok());
+    assert!(rounded(2.4).is_ok());
+    assert!(is_check_violation(rounded(-2.5)));
+    assert!(is_check_violation(rounded(2.6)));
+    assert!(is_function_rejection(rounded(1e10)));
+    assert!(is_function_rejection(rounded(f64::NAN)));
+
+    let small =
+        |value: f32| <Conversions as ValidateColumn<conversions::small>>::validate_column(&value);
+    assert!(small(0.6).is_ok());
+    assert!(is_check_violation(small(0.5)));
+    assert!(is_check_violation(small(-0.5)));
+    assert!(is_function_rejection(small(40_000.0)));
+
+    let validate = |tally: Option<f64>, cap: i32| {
+        let mut values = conversions::table::empty_new_values();
+        SetColumn::<conversions::rounded>::set_column(&mut values, 2.0);
+        SetColumn::<conversions::small>::set_column(&mut values, None);
+        SetColumn::<conversions::tally>::set_column(&mut values, tally);
+        SetColumn::<conversions::cap>::set_column(&mut values, cap);
+        ValidateRecord::<conversions::table>::validate_record(&values)
+    };
+    assert!(validate(None, 0).is_ok());
+    assert!(validate(Some(2.5), 2).is_ok());
+    assert!(is_check_violation(validate(Some(2.6), 2)));
+    assert!(is_function_rejection(validate(Some(1e19), 0)));
+}
+
+#[test]
+fn float_casts_to_integers_in_calls_with_a_null_argument_still_refuse_values_beyond_the_type() {
+    use synql_check_translation_bounds::bounds;
+    let validate = |capped: f64, ceiling: Option<i32>| {
+        let mut values = bounds::table::empty_new_values();
+        SetColumn::<bounds::capped>::set_column(&mut values, capped);
+        SetColumn::<bounds::ceiling>::set_column(&mut values, ceiling);
+        ValidateRecord::<bounds::table>::validate_record(&values)
+    };
+    assert!(validate(1.6, Some(2)).is_ok());
+    assert!(validate(2.5, Some(2)).is_ok());
+    assert!(validate(2.6, None).is_ok());
+    assert!(is_function_rejection(validate(2.6, Some(2))));
+    assert!(is_function_rejection(validate(1e10, Some(5))));
+    assert!(is_function_rejection(validate(1e10, None)));
+}
+
+#[test]
+fn float_casts_to_integers_in_tested_calls_with_a_null_argument_still_refuse_values_beyond_the_type() {
+    use synql_check_translation_flagged_bounds::flagged_bounds;
+    let validate = |capped: f64, ceiling: Option<i32>| {
+        let mut values = flagged_bounds::table::empty_new_values();
+        SetColumn::<flagged_bounds::capped>::set_column(&mut values, capped);
+        SetColumn::<flagged_bounds::ceiling>::set_column(&mut values, ceiling);
+        ValidateRecord::<flagged_bounds::table>::validate_record(&values)
+    };
+    assert!(validate(1.6, Some(2)).is_ok());
+    assert!(validate(2.6, None).is_ok());
+    assert!(is_check_violation(validate(2.6, Some(2))));
+    assert!(is_function_rejection(validate(1e10, None)));
+}
 "##;
 
 #[test]
@@ -1611,6 +1711,7 @@ fn test_check_translation() {
             ExternalFunction::new("is_shorter", syn::parse_quote!(::checks::is_shorter)),
             ExternalFunction::new("is_positive", syn::parse_quote!(::checks::is_positive)),
             ExternalFunction::new("is_even", syn::parse_quote!(::checks::is_even)),
+            ExternalFunction::new("is_ordered", syn::parse_quote!(::checks::is_ordered)),
         ])
         .into();
     let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
