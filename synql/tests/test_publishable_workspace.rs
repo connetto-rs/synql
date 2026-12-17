@@ -16,7 +16,7 @@ CREATE TABLE extended_comments (id INT PRIMARY KEY REFERENCES comments (id), ext
 
 #[test]
 fn generated_workspace_packages_for_crates_io() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("publishable_workspace");
     let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)

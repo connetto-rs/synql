@@ -9,7 +9,8 @@ use synql::prelude::*;
 
 #[test]
 fn test_diamond_inheritance() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "
     CREATE TABLE entities (
         id INT PRIMARY KEY,

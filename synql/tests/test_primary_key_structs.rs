@@ -255,7 +255,7 @@ fn a_table_keyed_by_one_column_reads_a_composite_reference_as_a_key() {
 
 /// Generates the workspace of `schema` at `workspace_path`.
 fn generate(schema: &str, workspace_path: &Path) -> Result<(), synql::Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let synql: SynQL<ParserDB> =
         SynQL::new_with_crate_base_path(&db, workspace_path, Path::new("models"))
             .name("demo")

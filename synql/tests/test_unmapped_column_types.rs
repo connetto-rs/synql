@@ -14,7 +14,7 @@ fn assert_type_not_found(
         &ParserDB,
     ) -> Result<proc_macro2::TokenStream, Error>,
 ) {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(&PostgreSqlDialect {},
         "CREATE TABLE notes (id INT PRIMARY KEY, body TEXT NOT NULL DEFAULT 'x' CHECK (length(body) > 1));",
     )
     .expect("Unable to parse the schema");

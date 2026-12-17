@@ -89,7 +89,7 @@ fn sqlite_refuses_an_unknown_label() {
 
 #[test]
 fn enum_columns_load_from_sqlite() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 

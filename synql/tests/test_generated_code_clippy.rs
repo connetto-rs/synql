@@ -41,7 +41,7 @@ fn assert_clippy_accepts_with<'db>(
 /// Generates the workspace of `schema` and asserts that `cargo clippy
 /// --all-targets -- -D warnings` accepts it.
 fn assert_clippy_accepts(schema: &str) {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     assert_clippy_accepts_with(&db, &temp_dir.path().join("clippy_workspace"), |synql| synql, &[]);
 }
@@ -303,7 +303,8 @@ CREATE TABLE teams (
 
 #[test]
 fn validation_functions_borrow_copied_columns() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "
 CREATE FUNCTION is_positive(INT) RETURNS BOOLEAN AS 'SELECT $1 > 0' LANGUAGE SQL;
 CREATE FUNCTION is_ordered(INT, INT) RETURNS BOOLEAN AS 'SELECT $1 < $2' LANGUAGE SQL;
@@ -386,7 +387,7 @@ fn keys_of_cloned_and_checked_columns_pass_clippy() {
 
 #[test]
 fn keys_of_a_single_crate_pass_clippy() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(TEXT_KEYS).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, TEXT_KEYS).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     assert_clippy_accepts_with(
         &db,

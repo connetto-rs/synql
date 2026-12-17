@@ -1218,9 +1218,14 @@ where
             }
             Expr::IsNull { expr: inner, .. } => self.null_test(inner, true),
             Expr::IsNotNull { expr: inner, .. } => self.null_test(inner, false),
-            Expr::Like { negated, any: false, expr: text, pattern, escape_char: None } => {
-                self.like_operand(text, pattern, *negated, false)
-            }
+            Expr::Like {
+                negated,
+                any: false,
+                kind: sqlparser::ast::LikeKind::Like,
+                expr: text,
+                pattern,
+                escape_char: None,
+            } => self.like_operand(text, pattern, *negated, false),
             Expr::ILike { negated, any: false, expr: text, pattern, escape_char: None } => {
                 self.like_operand(text, pattern, *negated, true)
             }
@@ -1355,9 +1360,14 @@ where
             Expr::UnaryOp { op: UnaryOperator::Not, expr: negated } => {
                 self.negation_operand(negated)
             }
-            Expr::Like { negated, any: false, expr: text, pattern, escape_char: None } => {
-                self.like_operand(text, pattern, !*negated, false)
-            }
+            Expr::Like {
+                negated,
+                any: false,
+                kind: sqlparser::ast::LikeKind::Like,
+                expr: text,
+                pattern,
+                escape_char: None,
+            } => self.like_operand(text, pattern, !*negated, false),
             Expr::ILike { negated, any: false, expr: text, pattern, escape_char: None } => {
                 self.like_operand(text, pattern, !*negated, true)
             }

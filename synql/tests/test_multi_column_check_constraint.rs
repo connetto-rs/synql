@@ -10,7 +10,8 @@ use synql::prelude::*;
 
 #[test]
 fn test_multi_column_check_constraint() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "
     CREATE TABLE test_table (
         id INT PRIMARY KEY,

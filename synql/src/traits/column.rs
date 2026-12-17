@@ -96,7 +96,7 @@ pub trait ColumnSynLike: ColumnLike {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (my_column INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (my_column INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("my_column", &db, IdentifierCase::AsWritten)?.unwrap();
@@ -131,7 +131,7 @@ pub trait ColumnSynLike: ColumnLike {
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (_my__column INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (_my__column INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("_my__column", &db, IdentifierCase::AsWritten)?.unwrap();
@@ -152,8 +152,10 @@ pub trait ColumnSynLike: ColumnLike {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
-    /// let db =
-    ///     ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (my_column INT, MyColumn INT);")?;
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
+    ///     "CREATE TABLE my_table (my_column INT, MyColumn INT);",
+    /// )?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column1 = table.column("my_column", &db, IdentifierCase::AsWritten)?.unwrap();
@@ -177,7 +179,7 @@ pub trait ColumnSynLike: ColumnLike {
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (type INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (type INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("type", &db, IdentifierCase::AsWritten)?.unwrap();
@@ -204,7 +206,7 @@ pub trait ColumnSynLike: ColumnLike {
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (my_column INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (my_column INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("my_column", &db, IdentifierCase::AsWritten)?.unwrap();
@@ -225,7 +227,7 @@ pub trait ColumnSynLike: ColumnLike {
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (struct INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (struct INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// let column = table.column("struct", &db, IdentifierCase::AsWritten)?.unwrap();

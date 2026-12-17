@@ -25,7 +25,7 @@ const LAYER_SQL: &str =
 /// Generates the core workspace of `CORE_SQL` at `path` as a single crate
 /// owning the workspace manifest.
 fn generate_core(path: &Path) {
-    let database = ParserDB::parse::<PostgreSqlDialect>(CORE_SQL).expect("Unable to parse");
+    let database = ParserDB::parse(&PostgreSqlDialect {}, CORE_SQL).expect("Unable to parse");
     let synql: SynQL<ParserDB> = SynQL::new(&database, path)
         .name("demo")
         .sql(CORE_SQL)
@@ -48,7 +48,7 @@ fn generate_layer(
         std::fs::read_to_string(path.join("demo/synql.toml")).expect("The core describes itself");
     let base = BaseWorkspace::from_str(&description).expect("The description parses").path(".");
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(&(base.sql() + sql)).expect("Unable to parse");
+        ParserDB::parse(&PostgreSqlDialect {}, &(base.sql() + sql)).expect("Unable to parse");
     let synql: SynQL<ParserDB> = configure(
         SynQL::new(&database, path).name(name).sql(sql).base(base).extend_workspace_toml(),
     )

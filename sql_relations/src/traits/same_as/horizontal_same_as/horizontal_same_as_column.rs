@@ -28,7 +28,8 @@ where
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE right (id SERIAL PRIMARY KEY, name TEXT, age INT, UNIQUE(id, name), UNIQUE(id, age));
     /// CREATE TABLE left (
@@ -93,7 +94,8 @@ where
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE right (id SERIAL PRIMARY KEY, name TEXT, age INT, UNIQUE(id, name), UNIQUE(id, age));
     /// CREATE TABLE left (

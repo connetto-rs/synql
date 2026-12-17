@@ -170,7 +170,7 @@ fn a_uuid_discriminator_is_written_as_its_literal() {
 
 #[test]
 fn extensions_write_the_discriminators_of_their_ancestors() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 
@@ -210,7 +210,7 @@ fn extensions_write_the_discriminators_of_their_ancestors() {
 
 #[test]
 fn a_discriminator_without_a_rust_value_is_refused() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(UNTRANSLATABLE_SCHEMA)
+    let db = ParserDB::parse(&PostgreSqlDialect {}, UNTRANSLATABLE_SCHEMA)
         .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");

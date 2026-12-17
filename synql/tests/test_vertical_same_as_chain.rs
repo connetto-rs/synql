@@ -127,7 +127,7 @@ fn every_ancestor_of_a_container_model_stores_its_organization() {
 
 #[test]
 fn a_column_shared_down_a_chain_of_extensions_inserts() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 

@@ -1600,7 +1600,7 @@ fn lengths_compare_with_integer_columns_by_value() {
 
 #[test]
 fn test_check_translation() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_check_translation");
 

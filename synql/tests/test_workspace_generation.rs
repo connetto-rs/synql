@@ -13,7 +13,7 @@ use synql::prelude::*;
 
 #[test]
 fn generated_workspace_takes_diesel_from_crates_io() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT PRIMARY KEY);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
         .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("diesel_workspace");
@@ -37,7 +37,7 @@ fn generated_workspace_takes_diesel_from_crates_io() {
 
 #[test]
 fn a_registered_crate_followed_on_git_is_patched_for_crates_io() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT PRIMARY KEY);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
         .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("patched_workspace");
@@ -72,7 +72,7 @@ fn a_registered_crate_followed_on_git_is_patched_for_crates_io() {
 
 #[test]
 fn caller_patches_follow_the_derived_ones_and_replace_those_they_name() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT PRIMARY KEY);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
         .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("caller_patched_workspace");
@@ -122,7 +122,7 @@ fn caller_patches_follow_the_derived_ones_and_replace_those_they_name() {
 
 #[test]
 fn caller_patches_alone_write_the_patch_section() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT PRIMARY KEY);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
         .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("diesel_patched_workspace");
@@ -154,7 +154,8 @@ fn caller_patches_alone_write_the_patch_section() {
 
 #[test]
 fn test_workspace_generation() -> Result<(), Box<dyn std::error::Error>> {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "
 		CREATE TABLE users (
 		    id SERIAL PRIMARY KEY,

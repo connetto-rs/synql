@@ -31,7 +31,7 @@ CREATE TABLE documents (id UUID PRIMARY KEY REFERENCES resources (id), title TEX
 fn generate(name: &str, sql: &str, base: Option<BaseWorkspace>, path: &Path) -> BaseWorkspace {
     let full_sql = base.as_ref().map_or_else(|| sql.to_owned(), |base| base.sql() + sql);
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(&full_sql).expect("Unable to parse the schema");
+        ParserDB::parse(&PostgreSqlDialect {}, &full_sql).expect("Unable to parse the schema");
     let mut builder = SynQL::new(&database, path)
         .name(name)
         .sql(sql)
@@ -189,7 +189,7 @@ fn a_base_table_missing_from_the_schema_is_refused() {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let base = generate("base", BASE_SQL, None, &temp_dir.path().join("base"));
     let database =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE notes (id UUID PRIMARY KEY);")
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE notes (id UUID PRIMARY KEY);")
             .expect("Unable to parse the schema");
     let downstream_path = temp_dir.path().join("downstream");
     let synql: SynQL<ParserDB> = SynQL::new(&database, &downstream_path).base(base).into();
@@ -211,7 +211,7 @@ fn a_base_enum_type_missing_from_the_schema_is_refused() {
         &temp_dir.path().join("base"),
     );
     let database =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE users (id UUID PRIMARY KEY);")
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE users (id UUID PRIMARY KEY);")
             .expect("Unable to parse the schema");
     let downstream_path = temp_dir.path().join("downstream");
     let synql: SynQL<ParserDB> = SynQL::new(&database, &downstream_path).base(base).into();
@@ -254,7 +254,7 @@ CREATE TABLE member_accounts (
 fn a_base_table_altered_to_depend_on_a_downstream_table_is_refused() {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let base = generate("base", BASE_SQL, None, &temp_dir.path().join("base"));
-    let database = ParserDB::parse::<PostgreSqlDialect>(&format!(
+    let database = ParserDB::parse(&PostgreSqlDialect {}, &format!(
         "{}{DOWNSTREAM_SQL}ALTER TABLE users ADD COLUMN pinned_note_id UUID REFERENCES notes (id);",
         base.sql()
     ))

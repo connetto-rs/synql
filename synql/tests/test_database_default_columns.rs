@@ -100,7 +100,7 @@ fn set_columns_are_written() {
 /// Returns the default decorator of `column_name` in `table_name` of
 /// `schema`.
 fn default_decorator(schema: &str, table_name: &str, column_name: &str) -> String {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let workspace: Workspace =
         Workspace::new().name("defaults").expect("A valid workspace name").core().std().into();
     let table = db
@@ -149,7 +149,7 @@ fn a_mandatory_column_keeps_the_rust_value_of_its_default() {
 
 #[test]
 fn defaulted_columns_are_left_to_the_database() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("defaults");
 

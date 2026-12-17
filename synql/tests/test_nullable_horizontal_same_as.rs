@@ -163,7 +163,7 @@ fn the_retrieval_inserts_from_the_slot_its_asset_is_placed_into() {
 
 #[test]
 fn not_null_columns_keyed_to_a_nullable_satellite_column_mirror_it() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 

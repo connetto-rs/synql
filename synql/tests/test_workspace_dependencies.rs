@@ -50,7 +50,7 @@ fn generate_workspace(
     members: &[(&str, Option<&str>)],
     configure: impl for<'db> FnOnce(SynQLBuilder<'db, ParserDB>) -> SynQLBuilder<'db, ParserDB>,
 ) -> Result<String, synql::Error> {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_workspace_dependencies");
     let registered = ExternalCrate::new("registered")
@@ -232,7 +232,7 @@ fn an_unparsable_member_manifest_is_refused() {
 
 #[test]
 fn an_unreadable_member_manifest_is_refused() {
-    let db = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE notes (id INT PRIMARY KEY);")
+    let db = ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE notes (id INT PRIMARY KEY);")
         .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_unreadable_member");

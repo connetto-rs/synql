@@ -12,7 +12,7 @@ const SCHEMA: &str = "
 
 #[test]
 fn denied_tables_and_their_dependents_are_not_generated() {
-    let db = ParserDB::parse::<GenericDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
     let users = db
         .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
         .expect("Unable to look up users")
@@ -40,7 +40,7 @@ fn denied_tables_and_their_dependents_are_not_generated() {
 
 #[test]
 fn a_denied_root_table_gets_no_dag_sink() {
-    let db = ParserDB::parse::<GenericDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
     let users = db
         .table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)
         .expect("Unable to look up users")
@@ -68,7 +68,7 @@ fn a_denied_root_table_gets_no_dag_sink() {
 
 #[test]
 fn a_workspace_member_without_a_path_is_rejected() {
-    let db = ParserDB::parse::<GenericDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
 
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_member");
