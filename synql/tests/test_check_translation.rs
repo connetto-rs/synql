@@ -156,6 +156,7 @@ CREATE TABLE enrolments (
 CREATE TABLE tiers (
     id INT PRIMARY KEY,
     tier INT CHECK (tier IN (1, 2)),
+    range_present BOOLEAN CHECK (range_present = ('[1,2)'::int4range IS NOT NULL)),
     kind TEXT NOT NULL CHECK (kind NOT IN ('x', 'y')),
     cap INT,
     CHECK (tier IN (1, cap)),
@@ -543,6 +544,16 @@ fn or_follows_three_valued_logic() {
     assert!(validate(5, Some(1), None).is_ok());
     assert!(validate(5, Some(1), Some("override")).is_ok());
     assert!(is_check_violation(validate(5, Some(1), Some("locked"))));
+}
+
+#[test]
+fn unmapped_literal_casts_preserve_non_nullness() {
+    use synql_check_translation_tiers::tiers;
+    type Tiers = <tiers::table as TableExt>::NewValues;
+    assert!(<Tiers as ValidateColumn<tiers::range_present>>::validate_column(&true).is_ok());
+    assert!(is_check_violation(
+        <Tiers as ValidateColumn<tiers::range_present>>::validate_column(&false)
+    ));
 }
 
 #[test]
