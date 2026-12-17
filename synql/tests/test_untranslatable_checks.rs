@@ -571,3 +571,18 @@ fn float_casts_need_a_float_their_type_can_read() {
         );
     }
 }
+
+#[test]
+fn compared_operands_with_names_the_schema_cannot_resolve_fail_the_lookup() {
+    let error = generation_error(
+        "CREATE TABLE t (id INT PRIMARY KEY, r DOUBLE PRECISION NOT NULL, CHECK (a.b.c.d(r) < 1.0));",
+    );
+    assert!(matches!(
+        &error,
+        Error::Lookup(sql_traits::errors::LookupError::InvalidObjectName { object_name, .. }) if object_name == "a.b.c.d"
+    ));
+    assert_eq!(
+        error.to_string(),
+        "Schema lookup failed: Invalid object name `a.b.c.d`: only one-part or two-part object names are supported"
+    );
+}
