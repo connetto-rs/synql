@@ -256,7 +256,8 @@ pub enum UnsupportedCheck {
     /// A binary operator applied to operands it cannot combine.
     #[error("operator `{0}`")]
     Operator(String),
-    /// A cast spelled with something other than `::`.
+    /// A cast spelled with something other than `::`, or one the generated
+    /// code cannot apply.
     #[error("cast `{0}`")]
     Cast(String),
     /// A number with no typed operand to take its type from.

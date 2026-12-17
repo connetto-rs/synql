@@ -190,6 +190,16 @@ fn operators_need_operands_of_their_kind() {
         UnsupportedCheck::Cast(_)
     ));
     assert!(matches!(
+        unsupported_reason(
+            "CREATE TABLE t (id INT PRIMARY KEY, x DOUBLE PRECISION, CHECK (x::numeric < 1));"
+        ),
+        UnsupportedCheck::Cast(cast) if cast == "x::NUMERIC"
+    ));
+    assert!(matches!(
+        unsupported_reason("CREATE TABLE t (id INT PRIMARY KEY, b BIGINT, CHECK (b::int > 0));"),
+        UnsupportedCheck::Cast(cast) if cast == "b::INT"
+    ));
+    assert!(matches!(
         unsupported_reason("CREATE TABLE t (id INT PRIMARY KEY, a INT, CHECK (NOT a));"),
         UnsupportedCheck::Operator(operator) if operator == "NOT"
     ));
@@ -485,6 +495,43 @@ fn now_shifts_need_intervals_of_fixed_length() {
     ] {
         assert!(matches!(reason(interval), UnsupportedCheck::Interval(_)), "{interval}");
     }
+}
+
+#[test]
+fn casts_to_and_from_enums_are_unsupported() {
+    for (column_type, cast_type) in [("TEXT", "mood"), ("mood", "TEXT")] {
+        let reason = unsupported_reason(&format!(
+            "CREATE TYPE mood AS ENUM ('sad', 'glad'); CREATE TABLE t (id INT PRIMARY KEY, a {column_type}, CHECK (a::{cast_type} = 'sad'));"
+        ));
+        assert!(
+            matches!(&reason, UnsupportedCheck::Cast(expression) if expression == &format!("a::{cast_type}")),
+            "{reason:?}"
+        );
+    }
+}
+
+#[test]
+fn casts_propagate_function_lookup_errors() {
+    let schema = "CREATE TABLE t (id INT PRIMARY KEY, a TEXT, CHECK (postgres.pg_catalog.length(a)::bigint > 0));";
+    let database =
+        ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
+    let table = database
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .expect("Unable to look up the table")
+        .expect("The table exists");
+    let check = table
+        .check_constraints(&database)
+        .expect("Unable to list the check constraints")
+        .next()
+        .expect("The table has a check constraint");
+    assert!(matches!(
+        check.validation_crates(&database),
+        Err(sql_traits::errors::LookupError::InvalidObjectName { .. })
+    ));
+    assert!(matches!(
+        generation_error(schema),
+        Error::Lookup(sql_traits::errors::LookupError::InvalidObjectName { .. })
+    ));
 }
 
 #[test]

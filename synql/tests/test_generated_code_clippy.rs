@@ -65,6 +65,21 @@ CREATE TABLE samples (
 }
 
 #[test]
+fn float_casts_to_integers_in_column_and_record_checks() {
+    assert_clippy_accepts(
+        "
+CREATE TABLE conversions (
+    id INT PRIMARY KEY,
+    rounded DOUBLE PRECISION NOT NULL CHECK (rounded::integer = 2),
+    small REAL CHECK (small::smallint <> 0),
+    tally DOUBLE PRECISION,
+    cap INT NOT NULL,
+    CHECK (tally::bigint <= cap)
+);",
+    );
+}
+
+#[test]
 fn a_column_tied_by_several_keys_to_one_column_carries_one_same_as() {
     assert_clippy_accepts(
         "

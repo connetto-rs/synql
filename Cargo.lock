@@ -1097,6 +1097,7 @@ dependencies = [
  "sql-traits",
  "sql_relations",
  "sqlparser",
+ "sqlparser-expr-eval",
  "strum",
  "strum_macros",
  "syn 2.0.119",

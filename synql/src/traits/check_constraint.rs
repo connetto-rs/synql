@@ -7,8 +7,11 @@ use std::ops::ControlFlow;
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use sql_traits::traits::{CheckConstraintLike, DatabaseLike};
-use sqlparser::ast::{BinaryOperator, Expr, visit_expressions};
+use sql_traits::{
+    errors::LookupError,
+    traits::{CheckConstraintLike, DatabaseLike},
+};
+use sqlparser::ast::{BinaryOperator, CastKind, Expr, visit_expressions};
 
 mod interval;
 mod like_pattern;
@@ -16,7 +19,7 @@ mod regex_pattern;
 mod similar_pattern;
 mod sub_expressions;
 mod translate_expression;
-use translate_expression::{Check, TranslateExpression};
+use translate_expression::{Check, TranslateExpression, cast_conversion};
 
 use crate::{
     structs::Workspace,
@@ -111,11 +114,17 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
 
     /// Returns the names of the crates the generated validation of the check
     /// constraint calls, `regex` to match a regular expression with a regular
-    /// expression operator or `SIMILAR TO`, and `serde_json` to test a text
-    /// with `IS JSON`.
-    fn validation_crates(&self, database: &Self::DB) -> Vec<&'static str> {
+    /// expression operator or `SIMILAR TO`, `serde_json` to test a text with
+    /// `IS JSON`, and `sql-values` to cast a value at run time.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LookupError`] when the table of the check constraint or
+    /// the type of a cast operand cannot be resolved.
+    fn validation_crates(&self, database: &Self::DB) -> Result<Vec<&'static str>, LookupError> {
+        let table = self.table(database)?;
         let mut crates = Vec::new();
-        let _: ControlFlow<()> = visit_expressions(self.expression(database), |expression| {
+        let flow = visit_expressions(self.expression(database), |expression| {
             let name = match expression {
                 Expr::BinaryOp {
                     op:
@@ -127,12 +136,22 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
                 }
                 | Expr::SimilarTo { .. } => "regex",
                 Expr::IsJson { .. } => "serde_json",
+                Expr::Cast { kind: CastKind::DoubleColon, expr: operand, data_type, .. } => {
+                    match cast_conversion(operand, data_type, table, database) {
+                        Ok(Some(conversion)) if conversion.uses_sql_values() => "sql-values",
+                        Ok(_) => return ControlFlow::Continue(()),
+                        Err(error) => return ControlFlow::Break(error),
+                    }
+                }
                 _ => return ControlFlow::Continue(()),
             };
             crates.push(name);
             ControlFlow::Continue(())
         });
-        crates
+        match flow {
+            ControlFlow::Continue(()) => Ok(crates),
+            ControlFlow::Break(error) => Err(error),
+        }
     }
 }
 

@@ -365,7 +365,7 @@ where
                     crates.push(external_crate.external_crate());
                 }
             }
-            crates.extend(check_constraint.validation_crates(database).into_iter().filter_map(
+            crates.extend(check_constraint.validation_crates(database)?.into_iter().filter_map(
                 |name| {
                     workspace.external_crates().find(|external_crate| external_crate.name() == name)
                 },

@@ -21,6 +21,7 @@ mod rosetta_utc;
 mod rosetta_uuid_crate;
 mod serde;
 mod serde_json;
+mod sql_values;
 mod sqlitegis_crate;
 mod std_crate;
 mod validation_errors;
