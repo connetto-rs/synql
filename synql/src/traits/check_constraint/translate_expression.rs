@@ -6,7 +6,7 @@
 //! translate to `Option` values, `None` standing for NULL, and every operator
 //! propagates NULL as SQL's three-valued logic does.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote};
 use sql_traits::{
     errors::{LookupError, ObjectKind},
@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
     Error,
-    structs::{ExternalTypeRef, Trait, UnsupportedCheck, Workspace},
+    structs::{ExternalTypeRef, UnsupportedCheck, Workspace},
     traits::{column::ColumnSynLike, function::FunctionSynLike, table::TableSynLike},
 };
 
@@ -83,12 +83,6 @@ impl<DB: DatabaseLike> Operand<'_, '_, DB> {
         } else {
             quote! { #tokens }
         }
-    }
-
-    /// Returns the expression ready to have a method taking `&self` called
-    /// on it, without dereferencing a reference.
-    fn borrowed_receiver(&self) -> TokenStream {
-        self.borrowed.clone().unwrap_or_else(|| self.receiver())
     }
 
     /// Returns a reference to the value of the expression.
@@ -265,13 +259,33 @@ enum Reading {
     /// A `usize` converted into an `i128`, saturating at `i128::MAX`, which
     /// exceeds every value it is compared with as such a `usize` would.
     Saturated,
+    /// An `f32` read as `sql_values::postgres::PgFloat4`, which orders NaN
+    /// above every number and equal to itself as PostgreSQL does.
+    Float4,
+    /// An `f64` read as `sql_values::postgres::PgFloat8`, which orders NaN
+    /// above every number and equal to itself as PostgreSQL does.
+    Float8,
 }
 
 impl Reading {
     /// Returns how a comparison with a value of the same type reads the
     /// operand.
     fn of<DB: DatabaseLike>(operand: &Operand<'_, '_, DB>) -> Self {
-        if operand.ty.is_string() && !operand.by_reference { Self::Borrowed } else { Self::Direct }
+        if operand.ty.is_string() && !operand.by_reference {
+            Self::Borrowed
+        } else {
+            Self::of_float(operand.ty).unwrap_or(Self::Direct)
+        }
+    }
+
+    /// Returns how a comparison reads a float of the type, or `None` for a
+    /// type that is not a float.
+    fn of_float(ty: ExternalTypeRef<'_>) -> Option<Self> {
+        match type_name(ty).as_str() {
+            "f32" => Some(Self::Float4),
+            "f64" => Some(Self::Float8),
+            _ => None,
+        }
     }
 
     /// Returns how a comparison with an integer of another type reads an
@@ -290,8 +304,22 @@ impl Reading {
         match self {
             Self::Direct => tokens,
             Self::Borrowed => quote! { #tokens.as_str() },
-            Self::Widened => quote! { i128::from(#tokens) },
-            Self::Saturated => quote! { i128::try_from(#tokens).unwrap_or(i128::MAX) },
+            Self::Widened => {
+                let argument = argument(tokens);
+                quote! { i128::from(#argument) }
+            }
+            Self::Saturated => {
+                let argument = argument(tokens);
+                quote! { i128::try_from(#argument).unwrap_or(i128::MAX) }
+            }
+            Self::Float4 => {
+                let argument = argument(tokens);
+                quote! { ::sql_values::postgres::PgFloat4::from(#argument) }
+            }
+            Self::Float8 => {
+                let argument = argument(tokens);
+                quote! { ::sql_values::postgres::PgFloat8::from(#argument) }
+            }
         }
     }
 }
@@ -380,6 +408,18 @@ pub(super) fn cast_conversion<DB: DatabaseLike>(
     Ok(source.and_then(|source| Conversion::between(source, target)))
 }
 
+/// Returns the operand tokens as a function argument, without the
+/// parentheses that bind an operand of an operator.
+fn argument(tokens: TokenStream) -> TokenStream {
+    let mut trees = tokens.clone().into_iter();
+    match (trees.next(), trees.next()) {
+        (Some(TokenTree::Group(group)), None) if group.delimiter() == Delimiter::Parenthesis => {
+            group.stream()
+        }
+        _ => tokens,
+    }
+}
+
 /// Returns whether the expression takes its type from the other operand, as
 /// a literal or `now()`, shifted by an interval or not, does.
 fn takes_type_hint(expr: &Expr) -> bool {
@@ -429,7 +469,7 @@ impl Comparison {
     }
 
     /// Returns the comparison that is TRUE exactly when this one is FALSE,
-    /// between totally ordered values.
+    /// between values read in a total order.
     fn negated(self) -> Self {
         match self {
             Self::Eq => Self::NotEq,
@@ -452,6 +492,50 @@ impl Comparison {
             Self::GtEq => quote! { >= },
         }
     }
+}
+
+/// Returns whether `expression` is a comparison, `BETWEEN` or `IN` reading a
+/// `real` or `double precision`, which the generated code orders through
+/// `sql-values`.
+///
+/// # Errors
+///
+/// Returns the lookup errors typing an operand in `context` runs into.
+pub(super) fn compares_floats<DB: DatabaseLike>(
+    expression: &Expr,
+    context: &ExpressionContext<'_, '_, DB>,
+) -> Result<bool, LookupError> {
+    match expression {
+        Expr::BinaryOp { left, op, right } if Comparison::of(op).is_some() => {
+            Ok(reads_float(left, context)? || reads_float(right, context)?)
+        }
+        Expr::Between { expr: value, .. } | Expr::In { expr: value, .. } => {
+            reads_float(value, context)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Returns whether the operand, or a member of the row it constructs, is a
+/// `real` or `double precision`.
+fn reads_float<DB: DatabaseLike>(
+    operand: &Expr,
+    context: &ExpressionContext<'_, '_, DB>,
+) -> Result<bool, LookupError> {
+    if let Expr::Tuple(members) = unnest(operand) {
+        for member in members {
+            if reads_float(member, context)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    Ok(matches!(
+        context.type_of(operand)?,
+        OperandType::Known { type_name, .. }
+            if type_name.schema() == Some("pg_catalog")
+                && matches!(type_name.name(), "float4" | "float8")
+    ))
 }
 
 /// Returns the value of a `usize` literal of at most 255, as the translation
@@ -693,12 +777,9 @@ where
         Ok(quote! { !#tokens })
     }
 
-    /// Translates the negation of a comparison that cannot be NULL.
-    ///
-    /// The negation of a comparison of totally ordered values is the
-    /// comparison with the opposite operator. Partially ordered values, as
-    /// floats with their NaN, can also be incomparable, which the comparison
-    /// rejects, so their negation reads the ordering from `partial_cmp`.
+    /// Translates the negation of a comparison that cannot be NULL, the
+    /// comparison with the opposite operator, since its operands are read in
+    /// a total order.
     fn negated_comparison(
         &self,
         left: &Expr,
@@ -712,29 +793,10 @@ where
         {
             return Ok(self.emptiness_operand(length, !empty)?.operand());
         }
-        let (left, right) = (left_operand, right_operand);
-        let violated_ordering = match comparison {
-            Comparison::Eq | Comparison::NotEq => None,
-            Comparison::Lt => Some(quote! { is_ge }),
-            Comparison::LtEq => Some(quote! { is_gt }),
-            Comparison::Gt => Some(quote! { is_le }),
-            Comparison::GtEq => Some(quote! { is_lt }),
-        };
         let opposite = comparison.negated().operator();
-        Ok(match violated_ordering {
-            Some(violated_ordering) if !left.ty.supports_trait(Trait::Ord) => {
-                let receiver = left.borrowed_receiver();
-                let reference = right.reference();
-                quote! {
-                    #receiver.partial_cmp(#reference).is_none_or(::core::cmp::Ordering::#violated_ordering)
-                }
-            }
-            _ => {
-                let left_tokens = left_reading.read(left.operand());
-                let right_tokens = right_reading.read(right.operand());
-                quote! { #left_tokens #opposite #right_tokens }
-            }
-        })
+        let left_tokens = left_reading.read(left_operand.operand());
+        let right_tokens = right_reading.read(right_operand.operand());
+        Ok(quote! { #left_tokens #opposite #right_tokens })
     }
 
     /// Splits a comparison of a call to `length` or `octet_length` with an
@@ -869,21 +931,23 @@ where
     }
 
     /// Maps a comparison between two columns to the dedicated error of its
-    /// operator, reading integers of different types by value.
+    /// operator, reading integers of different types by value and floats in
+    /// PostgreSQL's order.
     fn map_expr_to_double_field_error(
         &self,
         left: &str,
         right: &str,
         comparison: Comparison,
     ) -> Result<Option<Check>, Error> {
-        let (violation, constructor) = match comparison {
-            Comparison::NotEq => (quote! { == }, quote! { equal }),
-            Comparison::LtEq => (quote! { > }, quote! { smaller_than }),
-            Comparison::Lt => (quote! { >= }, quote! { strictly_smaller_than }),
-            Comparison::Gt => (quote! { <= }, quote! { strictly_greater_than }),
-            Comparison::GtEq => (quote! { < }, quote! { greater_than }),
+        let constructor = match comparison {
+            Comparison::NotEq => quote! { equal },
+            Comparison::LtEq => quote! { smaller_than },
+            Comparison::Lt => quote! { strictly_smaller_than },
+            Comparison::Gt => quote! { strictly_greater_than },
+            Comparison::GtEq => quote! { greater_than },
             Comparison::Eq => return Ok(None),
         };
+        let violation = comparison.negated().operator();
         let left_column = self.column(left)?;
         let right_column = self.column(right)?;
         let table_ident = self.table()?.table_snake_ident();
@@ -893,7 +957,12 @@ where
         let (left_type, right_type) =
             (self.column_type(left_column)?, self.column_type(right_column)?);
         let (left_value, right_value) = if left_type == right_type {
-            (quote! { #left_ident }, quote! { #right_ident })
+            match Reading::of_float(left_type) {
+                Some(reading) => {
+                    (reading.read(quote! { *#left_ident }), reading.read(quote! { *#right_ident }))
+                }
+                None => (quote! { #left_ident }, quote! { #right_ident }),
+            }
         } else {
             let Some((left_reading, right_reading)) =
                 Reading::widening(left_type).zip(Reading::widening(right_type))
@@ -975,17 +1044,25 @@ where
         if !column_type.is_numeric() {
             return Ok(None);
         }
-        let (violation, constructor) = match comparison {
-            Comparison::LtEq => (quote! { > }, quote! { smaller_than_value }),
-            Comparison::Lt => (quote! { >= }, quote! { strictly_smaller_than_value }),
-            Comparison::Gt => (quote! { <= }, quote! { strictly_greater_than_value }),
-            Comparison::GtEq => (quote! { < }, quote! { greater_than_value }),
+        let constructor = match comparison {
+            Comparison::LtEq => quote! { smaller_than_value },
+            Comparison::Lt => quote! { strictly_smaller_than_value },
+            Comparison::Gt => quote! { strictly_greater_than_value },
+            Comparison::GtEq => quote! { greater_than_value },
             Comparison::Eq | Comparison::NotEq => return Ok(None),
         };
+        let violation = comparison.negated().operator();
         let column_value = self.parse_value(value, Some(column_type))?.0;
         let float_value = self.parse_value(value, Some(self.workspace.f64()))?.0;
+        let violated = if let Some(reading) = Reading::of_float(column_type) {
+            let column = reading.read(quote! { *#column_ident });
+            let bound = reading.read(column_value);
+            quote! { #column #violation #bound }
+        } else {
+            quote! { #column_ident #violation &#column_value }
+        };
         Ok(Some(Check::Guard {
-            violated: quote! { #column_ident #violation &#column_value },
+            violated,
             error: quote! {
                 ::validation_errors::ValidationError::#constructor(
                     #table_name,

@@ -9,6 +9,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use sql_traits::{
     errors::LookupError,
+    structs::{ExpressionContext, ExpressionScope},
     traits::{CheckConstraintLike, DatabaseLike},
 };
 use sqlparser::ast::{BinaryOperator, CastKind, Expr, visit_expressions};
@@ -19,7 +20,7 @@ mod regex_pattern;
 mod similar_pattern;
 mod sub_expressions;
 mod translate_expression;
-use translate_expression::{Check, TranslateExpression, cast_conversion};
+use translate_expression::{Check, TranslateExpression, cast_conversion, compares_floats};
 
 use crate::{
     structs::Workspace,
@@ -115,16 +116,25 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
     /// Returns the names of the crates the generated validation of the check
     /// constraint calls, `regex` to match a regular expression with a regular
     /// expression operator or `SIMILAR TO`, `serde_json` to test a text with
-    /// `IS JSON`, and `sql-values` to cast a value at run time.
+    /// `IS JSON`, and `sql-values` to cast a value at run time or compare
+    /// floats.
     ///
     /// # Errors
     ///
     /// Returns a [`LookupError`] when the table of the check constraint or
-    /// the type of a cast operand cannot be resolved.
+    /// the type of a cast or compared operand cannot be resolved.
     fn validation_crates(&self, database: &Self::DB) -> Result<Vec<&'static str>, LookupError> {
+        let expression = self.expression(database);
         let table = self.table(database)?;
+        let scope = ExpressionScope::Table(table);
+        let context = ExpressionContext::for_expression(
+            expression,
+            &scope,
+            database,
+            database.identifier_case(),
+        )?;
         let mut crates = Vec::new();
-        let flow = visit_expressions(self.expression(database), |expression| {
+        let flow = visit_expressions(expression, |expression| {
             let name = match expression {
                 Expr::BinaryOp {
                     op:
@@ -143,7 +153,13 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
                         Err(error) => return ControlFlow::Break(error),
                     }
                 }
-                _ => return ControlFlow::Continue(()),
+                _ => {
+                    match compares_floats(expression, &context) {
+                        Ok(true) => "sql-values",
+                        Ok(false) => return ControlFlow::Continue(()),
+                        Err(error) => return ControlFlow::Break(error),
+                    }
+                }
             };
             crates.push(name);
             ControlFlow::Continue(())

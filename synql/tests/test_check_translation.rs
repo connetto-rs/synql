@@ -197,6 +197,16 @@ CREATE TABLE readings (
     depth DOUBLE PRECISION NOT NULL CHECK ('-inf'::FLOAT8 < depth) CHECK (depth <= ' 1.5e3 '::float8),
     ratio REAL NOT NULL CHECK (ratio < '+INFINITY'::real)
 );
+CREATE TABLE orderings (
+    id INT PRIMARY KEY,
+    same DOUBLE PRECISION NOT NULL CHECK (same = same),
+    zero DOUBLE PRECISION CHECK (zero = 0.0),
+    bounded DOUBLE PRECISION NOT NULL CHECK (bounded < 1.0),
+    floor REAL NOT NULL CHECK (0 < floor),
+    lower DOUBLE PRECISION NOT NULL,
+    upper DOUBLE PRECISION NOT NULL,
+    CHECK (lower < upper)
+);
 CREATE TABLE namespaces (
     id INT PRIMARY KEY,
     owner INT,
@@ -458,6 +468,7 @@ synql-check-translation-stamps.workspace = true
 synql-check-translation-leases.workspace = true
 synql-check-translation-blinks.workspace = true
 synql-check-translation-readings.workspace = true
+synql-check-translation-orderings.workspace = true
 synql-check-translation-namespaces.workspace = true
 synql-check-translation-principals.workspace = true
 synql-check-translation-teams.workspace = true
@@ -1369,6 +1380,43 @@ fn float_casts_read_infinities_and_numeric_strings() {
 }
 
 #[test]
+fn floats_order_nan_above_every_number_and_equal_to_itself() {
+    use synql_check_translation_orderings::orderings;
+    type Orderings = <orderings::table as TableExt>::NewValues;
+    let same = |same: f64| <Orderings as ValidateColumn<orderings::same>>::validate_column(&same);
+    assert!(same(1.0).is_ok());
+    assert!(same(f64::NAN).is_ok());
+
+    let zero = |zero: f64| <Orderings as ValidateColumn<orderings::zero>>::validate_column(&zero);
+    assert!(zero(-0.0).is_ok());
+    assert!(is_check_violation(zero(f64::NAN)));
+
+    let bounded =
+        |bounded: f64| <Orderings as ValidateColumn<orderings::bounded>>::validate_column(&bounded);
+    assert!(bounded(0.0).is_ok());
+    assert!(bounded(f64::NAN).is_err());
+
+    let floor = |floor: f32| <Orderings as ValidateColumn<orderings::floor>>::validate_column(&floor);
+    assert!(floor(f32::NAN).is_ok());
+    assert!(floor(-0.0).is_err());
+
+    let pair = |lower: f64, upper: f64| {
+        let mut values = orderings::table::empty_new_values();
+        SetColumn::<orderings::same>::set_column(&mut values, 1.0);
+        SetColumn::<orderings::zero>::set_column(&mut values, None);
+        SetColumn::<orderings::bounded>::set_column(&mut values, 0.0);
+        SetColumn::<orderings::floor>::set_column(&mut values, 1.0_f32);
+        SetColumn::<orderings::lower>::set_column(&mut values, lower);
+        SetColumn::<orderings::upper>::set_column(&mut values, upper);
+        ValidateRecord::<orderings::table>::validate_record(&values)
+    };
+    assert!(pair(0.0, f64::NAN).is_ok());
+    assert!(pair(f64::NEG_INFINITY, f64::NAN).is_ok());
+    assert!(pair(f64::NAN, 0.0).is_err());
+    assert!(pair(f64::NAN, f64::NAN).is_err());
+}
+
+#[test]
 fn quoted_literals_take_the_type_of_the_other_operand() {
     use synql_check_translation_principals::principals;
     type Principals = <principals::table as TableExt>::NewValues;
@@ -1490,6 +1538,7 @@ fn between_includes_both_bounds_and_not_between_excludes_them() {
     assert!(is_check_violation(ratio(0.25)));
     assert!(is_check_violation(ratio(0.5)));
     assert!(is_check_violation(ratio(0.75)));
+    assert!(ratio(f64::NAN).is_ok());
 
     let rating = |rating: i32| <Consents as ValidateColumn<consents::rating>>::validate_column(&rating);
     assert!(rating(1).is_ok());
