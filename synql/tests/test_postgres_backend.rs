@@ -47,7 +47,7 @@ pub fn probes_insert_through_postgres<Conn: LoadConnection<Backend = Pg>>() {
 
 #[test]
 fn rosetta_columns_insert_through_postgres() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_postgres");
 

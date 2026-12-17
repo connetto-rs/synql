@@ -238,7 +238,7 @@ fn a_descendant_shares_the_constant() {
 /// Generates the workspace of `schema` with a crate of assertions holding
 /// `manifest` and `test`, and runs the assertions with `cargo test`.
 fn assert_on_sqlite(schema: &str, manifest: &str, test: &str) {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 
@@ -287,8 +287,8 @@ fn a_key_column_generated_as_a_constant_stays_out_of_the_builder() {
 
 #[test]
 fn a_generated_column_in_a_key_the_builder_sets_is_refused() {
-    let db =
-        ParserDB::parse::<PostgreSqlDialect>(MIXED_KEY_SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, MIXED_KEY_SCHEMA)
+        .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
     let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path).name("demo").into();

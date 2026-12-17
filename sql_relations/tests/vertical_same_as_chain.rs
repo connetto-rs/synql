@@ -39,7 +39,7 @@ fn organization_id<'db>(db: &'db ParserDB, table: &str) -> &'db <ParserDB as Dat
 
 #[test]
 fn each_level_names_only_its_parent() {
-    let db = ParserDB::parse::<GenericDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
     for (table, parent) in [
         ("ownables", "resources"),
         ("asset_models", "ownables"),

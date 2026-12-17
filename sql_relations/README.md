@@ -26,7 +26,7 @@ use sql_traits::prelude::*;
 use sql_relations::prelude::*;
 use sqlparser::dialect::GenericDialect;
 
-let db = ParserDB::parse::<GenericDialect>(
+let db = ParserDB::parse(&GenericDialect {},
  "
  CREATE TABLE parent (id INT PRIMARY KEY, name TEXT, UNIQUE(id, name));
 
@@ -80,7 +80,7 @@ use sql_traits::prelude::*;
 use sql_relations::prelude::*;
 use sqlparser::dialect::GenericDialect;
 
-let db = ParserDB::parse::<GenericDialect>(
+let db = ParserDB::parse(&GenericDialect {},
  "
  CREATE TABLE brother (
   id INT PRIMARY KEY, 
@@ -146,7 +146,7 @@ use sql_traits::prelude::*;
 use sql_relations::prelude::*;
 use sqlparser::dialect::GenericDialect;
 
-let db = ParserDB::parse::<GenericDialect>(
+let db = ParserDB::parse(&GenericDialect {},
  "
  CREATE TABLE grandparent (id INT PRIMARY KEY);
  CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));

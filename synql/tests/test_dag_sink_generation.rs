@@ -8,7 +8,8 @@ use synql::prelude::*;
 
 #[test]
 fn test_dag_sink_generation() -> Result<(), Box<dyn std::error::Error>> {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "
 		CREATE TABLE users (
 		    id SERIAL PRIMARY KEY,

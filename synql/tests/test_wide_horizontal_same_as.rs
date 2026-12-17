@@ -8,7 +8,7 @@ use synql::prelude::*;
 /// Generates the workspace of `schema` and returns the whitespace-free source
 /// of its `disposals` crate.
 fn disposals_source(schema: &str) -> String {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let synql: SynQL<ParserDB> =
         SynQL::new(&db, temp_dir.path()).name("sameas").one_crate_per_table().into();

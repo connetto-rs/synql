@@ -139,7 +139,7 @@ fn the_database_assigns_a_trigger_filled_key() {
 
 #[test]
 fn trigger_filled_columns_stay_out_of_the_builder() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 
@@ -178,8 +178,8 @@ fn trigger_filled_columns_stay_out_of_the_builder() {
 
 #[test]
 fn a_trigger_filled_column_in_a_key_the_builder_sets_is_refused() {
-    let db =
-        ParserDB::parse::<PostgreSqlDialect>(MIXED_KEY_SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, MIXED_KEY_SCHEMA)
+        .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
     let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path).name("demo").into();

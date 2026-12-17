@@ -99,7 +99,7 @@ fn the_current_date_and_time_of_day_fill_their_columns() {
 
 #[test]
 fn test_current_time_defaults() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_current_time");
 

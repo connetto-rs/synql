@@ -17,7 +17,8 @@ fn foreign_keys<'db>(
 
 #[test]
 fn plain_keys_are_neither_vertical_nor_horizontal_same_as() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "
     CREATE TABLE parent (id INT PRIMARY KEY);
     CREATE TABLE brother (id INT PRIMARY KEY, name TEXT);
@@ -43,7 +44,8 @@ fn plain_keys_are_neither_vertical_nor_horizontal_same_as() {
 
 #[test]
 fn a_horizontal_same_as_to_a_composite_primary_key_has_no_key_column() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "
     CREATE TABLE parent (id INT PRIMARY KEY);
     CREATE TABLE brother (

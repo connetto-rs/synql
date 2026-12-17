@@ -79,7 +79,7 @@ fn the_child_and_its_parent_share_the_key_and_the_project() {
 
 #[test]
 fn a_child_keyed_to_its_parent_by_a_composite_key_inserts() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 

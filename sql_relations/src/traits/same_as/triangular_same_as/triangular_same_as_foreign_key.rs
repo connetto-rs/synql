@@ -36,7 +36,7 @@ impl<'db, FK: HorizontalSameAsForeignKeyLike> Triangular<'db, FK> {
     /// ```rust
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     /// CREATE TABLE grandparent (id INT PRIMARY KEY);
     /// CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));
@@ -68,7 +68,7 @@ impl<'db, FK: HorizontalSameAsForeignKeyLike> Triangular<'db, FK> {
     /// ```rust
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     /// CREATE TABLE grandparent (id INT PRIMARY KEY);
     /// CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));
@@ -101,7 +101,7 @@ impl<'db, FK: HorizontalSameAsForeignKeyLike> Triangular<'db, FK> {
     /// ```rust
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     /// CREATE TABLE grandparent (id INT PRIMARY KEY);
     /// CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));
@@ -133,7 +133,7 @@ impl<'db, FK: HorizontalSameAsForeignKeyLike> Triangular<'db, FK> {
     /// ```rust
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     /// CREATE TABLE grandparent (id INT PRIMARY KEY);
     /// CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));
@@ -173,7 +173,7 @@ pub trait TriangularSameAsForeignKeyLike: HorizontalSameAsForeignKeyLike {
     /// ```rust
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     /// CREATE TABLE grandparent (id INT PRIMARY KEY);
     /// CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));
@@ -237,7 +237,7 @@ pub trait TriangularSameAsForeignKeyLike: HorizontalSameAsForeignKeyLike {
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     /// CREATE TABLE grandparent (id INT PRIMARY KEY);
     /// CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));
@@ -430,7 +430,8 @@ pub trait TriangularSameAsForeignKeyLike: HorizontalSameAsForeignKeyLike {
     /// ```rust
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE grandparent (id INT PRIMARY KEY);
     /// CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));

@@ -7,7 +7,8 @@ use synql::prelude::*;
 
 #[test]
 fn lookup_of_roles_is_not_a_table_list() -> Result<(), synql::Error> {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "
     CREATE TABLE roles (id TEXT PRIMARY KEY);
     INSERT INTO roles (id) VALUES ('input'), ('produced');

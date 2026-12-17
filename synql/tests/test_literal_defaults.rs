@@ -10,7 +10,7 @@ use synql::prelude::*;
 /// Asserts that the default of every column but the primary key of the single
 /// table in `schema` has the `expected` Rust value.
 fn assert_default_values(schema: &str, expected: &proc_macro2::TokenStream) {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let workspace: Workspace = Workspace::new()
         .name("literals")
         .expect("A valid workspace name")

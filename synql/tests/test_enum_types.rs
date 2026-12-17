@@ -199,7 +199,7 @@ fn primary_key_defaults_take_the_variant_of_their_label() {
 
 #[test]
 fn test_enum_types() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_enum_types");
 
@@ -238,7 +238,7 @@ fn test_enum_types() {
 
 #[test]
 fn a_crate_mapping_the_type_keeps_precedence() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(&PostgreSqlDialect {},
         "CREATE TYPE mood AS ENUM ('sad', 'happy'); CREATE TABLE people (id INT PRIMARY KEY, mood mood NOT NULL);",
     )
     .expect("Unable to parse the schema");
@@ -275,7 +275,7 @@ fn a_crate_mapping_the_type_keeps_precedence() {
 
 /// Generates the workspace of the schema and returns the generation result.
 fn generate(name: &str, schema: &str) -> (tempfile::TempDir, Result<(), Error>) {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let synql: SynQL<ParserDB> =
         SynQL::new(&db, temp_dir.path()).name(name).generate_workspace_toml().into();

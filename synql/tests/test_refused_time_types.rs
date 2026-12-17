@@ -7,7 +7,7 @@ use synql::prelude::*;
 
 /// Generates a workspace for the schema and returns the error.
 fn generation_error(schema: &str) -> Error {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let synql: SynQL<ParserDB> = SynQL::new(&db, temp_dir.path()).into();
     synql.generate().expect_err("The column type is refused")

@@ -127,7 +127,7 @@ where
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE _my__table (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE _my__table (id INT);")?;
     /// let table = db
     ///     .table_by_target(TargetName::new("_my__table", false), IdentifierCase::AsWritten)?
     ///     .unwrap();
@@ -149,7 +149,7 @@ where
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(table.table_singular_snake_name(), "user");
@@ -170,7 +170,8 @@ where
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     ///         CREATE TABLE my_table (id INT);
     ///         CREATE TABLE MyTable (id INT);
@@ -199,7 +200,7 @@ where
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE box (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE box (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("box", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(table.table_snake_ident().to_string(), "r#box");
@@ -225,7 +226,7 @@ where
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(table.table_singular_snake_ident().to_string(), "user");
@@ -251,7 +252,7 @@ where
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE my_table (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(table.table_camel_name(), "MyTable");
@@ -272,7 +273,7 @@ where
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(table.table_singular_camel_name(), "User");
@@ -293,7 +294,7 @@ where
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE struct (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE struct (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("struct", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(table.table_camel_ident().to_string(), "Struct");
@@ -318,7 +319,7 @@ where
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT);")?;
+    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);")?;
     /// let table =
     ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
     /// assert_eq!(table.table_singular_camel_ident().to_string(), "User");
@@ -781,7 +782,8 @@ where
     /// use sql_traits::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     /// use synql::prelude::*;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE templates (id INT PRIMARY KEY);
     /// CREATE TABLE slots (

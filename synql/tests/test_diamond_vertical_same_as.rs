@@ -135,7 +135,7 @@ fn required_version(workspace_path: &Path, dependency: &str) -> String {
 
 #[test]
 fn a_column_shared_by_both_parents_of_a_diamond_inserts_at_the_required_versions() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 

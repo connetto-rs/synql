@@ -29,7 +29,7 @@ where
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     ///     CREATE TABLE parent (id INT PRIMARY KEY, name TEXT, age SMALLINT, UNIQUE(id, name), UNIQUE(id, age));
     ///     CREATE TABLE child (
@@ -99,7 +99,7 @@ where
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(&GenericDialect {},
     ///     "
     ///     CREATE TABLE parent (id INT PRIMARY KEY, name TEXT, age SMALLINT, UNIQUE(id, name), UNIQUE(id, age));
     ///     CREATE TABLE child (
@@ -176,7 +176,8 @@ where
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     ///     CREATE TABLE grandparent (id INT PRIMARY KEY, name TEXT, UNIQUE(id, name));
     ///     CREATE TABLE parent (
@@ -240,7 +241,8 @@ where
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     ///     CREATE TABLE grandparent (id INT PRIMARY KEY, name TEXT, UNIQUE(id, name));
     ///     CREATE TABLE parent (
@@ -324,7 +326,8 @@ where
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
     ///
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     ///     CREATE TABLE grandparent (id INT PRIMARY KEY, name TEXT, UNIQUE(id, name));
     ///     CREATE TABLE parent (

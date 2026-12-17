@@ -2,7 +2,7 @@
 //! generation with an error naming the construct.
 
 use sql_traits::prelude::*;
-use sqlparser::dialect::{Dialect, GenericDialect, PostgreSqlDialect};
+use sqlparser::dialect::{GenericDialect, PostgreSqlDialect};
 use synql::prelude::*;
 
 const FUNCTIONS: &str = "
@@ -14,14 +14,13 @@ CREATE FUNCTION has_prefix(TEXT, TEXT DEFAULT '') RETURNS BOOLEAN AS 'SELECT sta
 
 /// Generates a workspace for the table and returns the generation error.
 fn generation_error(table: &str) -> Error {
-    generation_error_in::<PostgreSqlDialect>(table)
+    generation_error_in(&PostgreSqlDialect {}, table)
 }
 
-/// Generates a workspace for the table parsed in the dialect `D` and returns
-/// the generation error.
-fn generation_error_in<D: Dialect + Default>(table: &str) -> Error {
-    let db =
-        ParserDB::parse::<D>(&format!("{FUNCTIONS}{table}")).expect("Unable to parse the schema");
+/// Returns the generation error for the table parsed in the given dialect.
+fn generation_error_in(dialect: &'static dyn ParserDialect<ParserDB>, table: &str) -> Error {
+    let db = ParserDB::parse(dialect, &format!("{FUNCTIONS}{table}"))
+        .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let checks = ExternalCrate::new("checks")
         .expect("A valid crate name")
@@ -49,7 +48,8 @@ fn unsupported_reason(table: &str) -> UnsupportedCheck {
 
 #[test]
 fn columns_without_a_rust_type_are_unsupported() {
-    let db = ParserDB::parse::<PostgreSqlDialect>(
+    let db = ParserDB::parse(
+        &PostgreSqlDialect {},
         "CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, CHECK (a > 0 OR b > 0));",
     )
     .expect("Unable to parse the schema");
@@ -290,9 +290,10 @@ fn is_json_needs_text_and_its_plain_form() {
 #[test]
 fn pattern_matches_need_text_of_a_rust_string() {
     for (check, operator) in [("name ~ 'a'", "~"), ("name SIMILAR TO 'a'", "SIMILAR TO")] {
-        let db = ParserDB::parse::<PostgreSqlDialect>(&format!(
-            "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK ({check}));"
-        ))
+        let db = ParserDB::parse(
+            &PostgreSqlDialect {},
+            &format!("CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK ({check}));"),
+        )
         .expect("Unable to parse the schema");
         let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
         let texts = ExternalCrate::new("texts")
@@ -446,7 +447,8 @@ fn validation_functions_need_plain_mapped_calls() {
         UnsupportedCheck::FunctionArgumentType { function, index: 0 } if function == "is_lowercase_relation"
     ));
     assert!(matches!(
-        generation_error_in::<GenericDialect>(
+        generation_error_in(
+            &GenericDialect {},
             "CREATE TABLE t (id INT PRIMARY KEY, name TEXT, CHECK (is_shorter(name, name) KEEP (DENSE_RANK FIRST ORDER BY name)));"
         ),
         Error::UnsupportedCheckConstraint { reason: UnsupportedCheck::FunctionCall(_), .. }

@@ -37,7 +37,8 @@ pub trait UserDefinedTypeSynLike: UserDefinedTypeLike {
     /// use sqlparser::dialect::PostgreSqlDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(
+    ///     &PostgreSqlDialect {},
     ///     "CREATE TYPE mood AS ENUM ('happy', 'so-so'); CREATE TYPE point AS (x INT, y INT);",
     /// )
     /// .expect("A valid schema");
@@ -72,7 +73,7 @@ pub trait UserDefinedTypeSynLike: UserDefinedTypeLike {
     /// use sqlparser::dialect::PostgreSqlDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(&PostgreSqlDialect {},
     ///     "CREATE SCHEMA authz; CREATE TYPE authz.team_role AS ENUM ('member'); CREATE TYPE mood AS ENUM ('sad');",
     /// )
     /// .expect("A valid schema");
@@ -107,7 +108,7 @@ pub trait UserDefinedTypeSynLike: UserDefinedTypeLike {
     /// use sqlparser::dialect::PostgreSqlDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(&PostgreSqlDialect {},
     ///     "CREATE SCHEMA authz; CREATE TYPE authz.team_role AS ENUM ('member'); CREATE TYPE mood AS ENUM ('sad');",
     /// )
     /// .expect("A valid schema");
@@ -186,7 +187,7 @@ pub trait UserDefinedTypeSynLike: UserDefinedTypeLike {
     /// use sqlparser::dialect::PostgreSqlDialect;
     /// use synql::prelude::*;
     ///
-    /// let db = ParserDB::parse::<PostgreSqlDialect>(
+    /// let db = ParserDB::parse(&PostgreSqlDialect {},
     ///     "CREATE SCHEMA authz; CREATE TYPE authz.\"Role\" AS ENUM ('reader'); CREATE TYPE mood AS ENUM ('sad');",
     /// )
     /// .expect("A valid schema");

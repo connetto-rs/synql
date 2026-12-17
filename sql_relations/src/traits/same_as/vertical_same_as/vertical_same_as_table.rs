@@ -26,7 +26,8 @@ where
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE parent (id INT PRIMARY KEY, name TEXT, UNIQUE(id, name));
     /// CREATE TABLE brother (id INT PRIMARY KEY, name TEXT, UNIQUE(id, name));
@@ -79,7 +80,8 @@ where
     /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use sql_relations::prelude::*;
     /// use sqlparser::dialect::GenericDialect;
-    /// let db = ParserDB::parse::<GenericDialect>(
+    /// let db = ParserDB::parse(
+    ///     &GenericDialect {},
     ///     "
     /// CREATE TABLE parent (id INT PRIMARY KEY, name TEXT, UNIQUE(id, name));
     /// CREATE TABLE child (

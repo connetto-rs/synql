@@ -7,7 +7,7 @@ use synql::prelude::*;
 
 #[test]
 fn test_callback_generation() -> Result<(), Box<dyn std::error::Error>> {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id SERIAL PRIMARY KEY);")?;
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id SERIAL PRIMARY KEY);")?;
     let temp_dir = tempfile::tempdir()?;
     let workspace_path = temp_dir.path().join("synql_workspace");
 
@@ -55,7 +55,8 @@ fn sink_callbacks_extend_only_the_sink_crate() -> Result<(), Box<dyn std::error:
 
     use sql_traits::prelude::{DatabaseLike, IdentifierCase, TableLike, TargetName};
 
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "
         CREATE TABLE users (id INT PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE comments (id INT PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id));
@@ -116,7 +117,7 @@ fn sink_callbacks_extend_only_the_sink_crate() -> Result<(), Box<dyn std::error:
 
 #[test]
 fn a_callback_returning_statements_is_refused() {
-    let db = ParserDB::parse::<GenericDialect>("CREATE TABLE users (id INT PRIMARY KEY);")
+    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
         .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let synql: SynQL<ParserDB> = SynQL::new(&db, temp_dir.path())

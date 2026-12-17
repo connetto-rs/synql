@@ -8,7 +8,7 @@ use synql::prelude::*;
 /// Asserts that every column but the primary key of the single table in
 /// `schema` generates no default decorator.
 fn assert_no_default_decorators(schema: &str) {
-    let db = ParserDB::parse::<PostgreSqlDialect>(schema).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
     let workspace: Workspace =
         Workspace::new().name("nulls").expect("A valid workspace name").core().std().into();
     let table = db

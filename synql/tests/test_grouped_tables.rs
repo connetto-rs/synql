@@ -105,7 +105,7 @@ fn crate_names(workspace_path: &Path, prefix: &str) -> Vec<String> {
 
 #[test]
 fn test_tables_grouped_by_default() {
-    let db = ParserDB::parse::<GenericDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("default_workspace");
 
@@ -117,7 +117,7 @@ fn test_tables_grouped_by_default() {
 
 #[test]
 fn test_one_crate_per_table() {
-    let db = ParserDB::parse::<GenericDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("ungrouped_workspace");
 
@@ -147,7 +147,8 @@ fn test_one_crate_per_table() {
 
 #[test]
 fn tables_referencing_each_other_are_refused_in_several_crates() {
-    let db = ParserDB::parse::<GenericDialect>(
+    let db = ParserDB::parse(
+        &GenericDialect {},
         "CREATE TABLE alpha (id INT PRIMARY KEY, beta_id INT);
 CREATE TABLE beta (id INT PRIMARY KEY, alpha_id INT REFERENCES alpha (id));
 ALTER TABLE alpha ADD FOREIGN KEY (beta_id) REFERENCES beta (id);",
@@ -175,7 +176,7 @@ ALTER TABLE alpha ADD FOREIGN KEY (beta_id) REFERENCES beta (id);",
 
 #[test]
 fn test_grouped_tables_generation() {
-    let db = ParserDB::parse::<GenericDialect>(SCHEMA).expect("Unable to parse the schema");
+    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
     let archived_settings = db
         .table_by_target(TargetName::new("archived_settings", false), IdentifierCase::AsWritten)
         .expect("Unable to look up archived_settings")

@@ -133,7 +133,7 @@ fn generate_single(
 ) -> BaseWorkspace {
     let full_sql = base.as_ref().map_or_else(|| sql.to_owned(), |base| base.sql() + sql);
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(&full_sql).expect("Unable to parse the schema");
+        ParserDB::parse(&PostgreSqlDialect {}, &full_sql).expect("Unable to parse the schema");
     let mut builder =
         SynQL::new(&database, path).name(name).sql(sql).single_crate().generate_workspace_toml();
     if let Some(base) = base {
@@ -179,7 +179,7 @@ fn commit(path: &Path) -> (String, String) {
 #[test]
 fn a_single_crate_holds_the_whole_workspace() {
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+        ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("single");
     let synql: SynQL<ParserDB> = SynQL::new(&database, &workspace_path)
@@ -255,7 +255,7 @@ fn single_crates_and_grouped_workspaces_build_on_each_other() {
     let base = base.git(&url, &revision);
 
     let grouped_path = temp_dir.path().join("grouped");
-    let database = ParserDB::parse::<PostgreSqlDialect>(&(base.sql() + DOWNSTREAM_SQL))
+    let database = ParserDB::parse(&PostgreSqlDialect {}, &(base.sql() + DOWNSTREAM_SQL))
         .expect("Unable to parse the schema");
     let synql: SynQL<ParserDB> = SynQL::new(&database, &grouped_path)
         .name("grouped")
@@ -319,7 +319,7 @@ fn single_crates_and_grouped_workspaces_build_on_each_other() {
 #[test]
 fn sink_crates_are_refused_in_a_single_crate() {
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+        ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     for synql in [
         SynQL::new(&database, temp_dir.path()).single_crate().sink_crate("sink"),
@@ -333,8 +333,9 @@ fn sink_crates_are_refused_in_a_single_crate() {
 
 #[test]
 fn a_sink_callback_returning_statements_is_refused_in_a_single_crate() {
-    let database = ParserDB::parse::<PostgreSqlDialect>("CREATE TABLE users (id INT PRIMARY KEY);")
-        .expect("Unable to parse the schema");
+    let database =
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
+            .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let synql: SynQL<ParserDB> = SynQL::new(&database, temp_dir.path())
         .name("single")
@@ -352,7 +353,7 @@ fn a_sink_callback_returning_statements_is_refused_in_a_single_crate() {
 #[test]
 fn a_single_crate_of_enum_types_alone_builds_without_a_description() {
     let database =
-        ParserDB::parse::<PostgreSqlDialect>("CREATE TYPE mood AS ENUM ('happy', 'sad');")
+        ParserDB::parse(&PostgreSqlDialect {}, "CREATE TYPE mood AS ENUM ('happy', 'sad');")
             .expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("moods");
@@ -374,7 +375,7 @@ fn a_single_crate_of_enum_types_alone_builds_without_a_description() {
 #[test]
 fn the_last_layout_call_decides_the_layout() {
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(SCHEMA).expect("Unable to parse the schema");
+        ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let directories = |path: &Path, builder: SynQLBuilder<'_, ParserDB>| {
         let synql: SynQL<ParserDB> = builder.into();
@@ -402,7 +403,7 @@ fn the_last_layout_call_decides_the_layout() {
 
 #[test]
 fn an_enum_module_named_as_a_table_module_is_refused() {
-    let database = ParserDB::parse::<PostgreSqlDialect>(
+    let database = ParserDB::parse(&PostgreSqlDialect {},
         "CREATE TYPE mood AS ENUM ('happy', 'sad');\nCREATE TABLE public_mood (id INT PRIMARY KEY);",
     )
     .expect("Unable to parse the schema");
@@ -423,7 +424,7 @@ fn an_enum_module_named_as_a_table_module_is_refused() {
 #[test]
 fn tables_referencing_each_other_build_in_a_single_crate() {
     let database =
-        ParserDB::parse::<PostgreSqlDialect>(MUTUAL_SQL).expect("Unable to parse the schema");
+        ParserDB::parse(&PostgreSqlDialect {}, MUTUAL_SQL).expect("Unable to parse the schema");
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("mutual");
     let synql: SynQL<ParserDB> = SynQL::new(&database, &workspace_path)
