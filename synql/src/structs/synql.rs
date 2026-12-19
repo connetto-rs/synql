@@ -4,7 +4,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Component, Path, PathBuf},
 };
 
 use proc_macro2::TokenStream;
@@ -73,9 +73,19 @@ fn write_rust_file(path: &Path, content: TokenStream) -> Result<(), crate::Error
     Ok(())
 }
 
-/// Claims for `owner` the name `ident` of a generated crate, or of a module
-/// of the single crate when `single_crate` holds, among the names `owners`
-/// already claimed.
+/// Returns whether the relative paths `left` and `right` name the same
+/// directory, whether or not they start with `./`.
+fn same_path(left: &str, right: &str) -> bool {
+    /// Returns the components of `path` past any `.`.
+    fn components(path: &str) -> impl Iterator<Item = Component<'_>> {
+        Path::new(path).components().filter(|component| *component != Component::CurDir)
+    }
+    components(left).eq(components(right))
+}
+
+/// Claims for `owner` the name `ident` of a crate of the workspace, or of a
+/// module of the single crate when `single_crate` holds, among the names
+/// `owners` already claimed.
 ///
 /// # Errors
 ///
@@ -384,39 +394,129 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         crates: &[Vec<&DB::Table>],
     ) -> Result<Vec<String>, crate::Error> {
         let mut members: Vec<String> = member_paths.iter().copied().map(str::to_owned).collect();
+        members.extend(
+            self.generated_crates(workspace, crates)?
+                .into_iter()
+                .map(|(path, _)| path.display().to_string()),
+        );
+        Ok(members)
+    }
 
-        let mut generated_paths = Vec::new();
+    /// Returns the path, relative to the workspace, of each crate the
+    /// generation writes, with what the crate holds. `crates` groups the
+    /// generated tables into their crates.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the root tables cannot be resolved.
+    fn generated_crates(
+        &self,
+        workspace: &Workspace,
+        crates: &[Vec<&DB::Table>],
+    ) -> Result<Vec<(PathBuf, String)>, crate::Error> {
+        let mut generated = Vec::new();
         if workspace.is_single_crate() {
-            generated_paths.push(Self::single_crate_relative_path(workspace));
+            generated.push((
+                Self::single_crate_relative_path(workspace),
+                format!("single crate `{}`", workspace.name()),
+            ));
         } else {
-            generated_paths
-                .extend(crates.iter().map(|tables| tables[0].crate_relative_path(workspace)));
-            generated_paths
-                .extend(self.enum_types(workspace).map(|user_defined_type| {
-                    user_defined_type.enum_crate_relative_path(workspace)
-                }));
+            generated.extend(crates.iter().map(|tables| {
+                (
+                    tables[0].crate_relative_path(workspace),
+                    format!("table `{}`", tables[0].table_name()),
+                )
+            }));
+            generated.extend(self.enum_types(workspace).map(|user_defined_type| {
+                (
+                    user_defined_type.enum_crate_relative_path(workspace),
+                    format!("enum type `{}`", user_defined_type.qualified_name()),
+                )
+            }));
             if self.sql.is_some() {
-                generated_paths.push(
+                generated.push((
                     workspace.crate_base_path().join(Self::description_crate_name(workspace)),
-                );
+                    "description of the workspace".to_owned(),
+                ));
             }
         }
         if let Some(sink_crate_name) = &self.sink_crate_name {
-            generated_paths.push(workspace.crate_base_path().join(sink_crate_name));
+            generated.push((
+                workspace.crate_base_path().join(sink_crate_name),
+                format!("sink crate `{sink_crate_name}`"),
+            ));
         }
         if let Some(prefix) = &self.dag_sink_crate_prefix {
             for root_table in self.database.root_tables()? {
                 if self.is_generated(root_table)? {
-                    generated_paths.push(
+                    generated.push((
                         workspace
                             .crate_base_path()
                             .join(format!("{prefix}{}", root_table.table_snake_name())),
-                    );
+                        format!("DAG sink crate of table `{}`", root_table.table_name()),
+                    ));
                 }
             }
         }
-        members.extend(generated_paths.iter().map(|path| path.display().to_string()));
-        Ok(members)
+        Ok(generated)
+    }
+
+    /// Refuses two crates of the workspace sharing a Rust crate name or a
+    /// directory, among the crates the generation writes, the crates of its
+    /// base, the external crates it declares and its members.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::CrateNameClash`](crate::Error::CrateNameClash) when
+    /// two crates share a name,
+    /// [`Error::CratePathClash`](crate::Error::CratePathClash) when a member
+    /// sits at the directory of another crate, or an error if the tables cannot
+    /// be resolved.
+    fn check_crate_names(&self, workspace: &Workspace) -> Result<(), crate::Error> {
+        let crates = self.crates(workspace)?;
+        let mut names: Vec<(String, String)> = Vec::new();
+        // Each directory with the position in `names` of the crate there.
+        let mut paths: Vec<(String, usize)> = Vec::new();
+        for (path, owner) in self.generated_crates(workspace, &crates)? {
+            let name = path
+                .file_name()
+                .expect("The path of a crate ends with its name")
+                .to_string_lossy()
+                .replace('-', "_");
+            claim_name(&mut names, name, owner, false)?;
+            paths.push((path.display().to_string(), names.len() - 1));
+        }
+        for name in workspace.base_crate_names() {
+            claim_name(&mut names, name.replace('-', "_"), format!("base crate `{name}`"), false)?;
+        }
+        for external_crate in
+            workspace.external_crates().filter(|external_crate| external_crate.is_dependency())
+        {
+            let name = external_crate.name();
+            claim_name(
+                &mut names,
+                name.replace('-', "_"),
+                format!("external crate `{name}`"),
+                false,
+            )?;
+        }
+        for member in &self.members {
+            let owner = format!("member `{}`", member.name());
+            let Some(path) = member.get_path() else {
+                claim_name(&mut names, member.name().replace('-', "_"), owner, false)?;
+                continue;
+            };
+            if let Some((_, first)) = paths.iter().find(|(claimed, _)| same_path(claimed, path)) {
+                return Err(crate::Error::CratePathClash {
+                    first: names[*first].1.clone(),
+                    second: owner,
+                    path: path.to_owned(),
+                });
+            }
+            claim_name(&mut names, member.name().replace('-', "_"), owner, false)?;
+            paths.push((path.to_owned(), names.len() - 1));
+        }
+        Ok(())
     }
 
     /// Returns the entries the generation writes into the workspace TOML.
@@ -725,9 +825,10 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
     /// schema cannot be resolved, if a column is a `TIMESTAMP` without
     /// time zone, if the schema does not extend the base workspace, if the
     /// workspace TOML to [extend](SynQLBuilder::extend_workspace_toml) is
-    /// missing or holds an item it cannot extend, or if tables reference
-    /// each other in a cycle and the workspace is not a
-    /// [`single_crate`](SynQLBuilder::single_crate).
+    /// missing or holds an item it cannot extend, if tables reference each
+    /// other in a cycle and the workspace is not a
+    /// [`single_crate`](SynQLBuilder::single_crate), or if two crates of the
+    /// workspace share a name or a directory.
     pub fn generate(&self) -> Result<TimeTracker, crate::Error> {
         let single_crate = self.layout == CrateLayout::Single;
         if single_crate && (self.sink_crate_name.is_some() || self.dag_sink_crate_prefix.is_some())
@@ -811,25 +912,17 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
             workspace = workspace.single_crate();
         }
         let mut workspace: Workspace = workspace.into();
-        // No enum type is generated for a type name a crate of the workspace
-        // already maps.
-        let mut owners: Vec<(String, String)> = Vec::new();
-        for table in self.generated_tables()? {
-            let owner = format!("table `{}`", table.table_name());
-            if single_crate {
+        let mut modules: Vec<(String, String)> = Vec::new();
+        if single_crate {
+            for table in self.generated_tables()? {
+                let owner = format!("table `{}`", table.table_name());
                 for module_ident in [Self::table_module_ident(table), table.table_ident()] {
-                    claim_name(&mut owners, module_ident.to_string(), owner.clone(), single_crate)?;
+                    claim_name(&mut modules, module_ident.to_string(), owner.clone(), true)?;
                 }
-            } else {
-                owners.push((table.crate_ident(&workspace).to_string(), owner));
             }
         }
-        if self.sql.is_some() && !single_crate {
-            owners.push((
-                Self::description_crate_name(&workspace).replace('-', "_"),
-                "description of the workspace".to_owned(),
-            ));
-        }
+        // No enum type is generated for a type name a crate of the workspace
+        // already maps.
         let mut enum_external_crates: Vec<ExternalCrate> = Vec::new();
         for (user_defined_type, enum_external_crate) in
             self.database
@@ -843,20 +936,22 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
                     Some((user_defined_type, user_defined_type.enum_external_crate(&workspace)?))
                 })
         {
-            let owner = format!("enum type `{}`", user_defined_type.qualified_name());
-            if workspace.base_type_crate(&user_defined_type.qualified_name()).is_none() {
-                let ident = if single_crate {
-                    user_defined_type.enum_module_ident()
-                } else {
-                    user_defined_type.enum_crate_ident(&workspace)
-                };
-                claim_name(&mut owners, ident.to_string(), owner, single_crate)?;
+            if single_crate
+                && workspace.base_type_crate(&user_defined_type.qualified_name()).is_none()
+            {
+                claim_name(
+                    &mut modules,
+                    user_defined_type.enum_module_ident().to_string(),
+                    format!("enum type `{}`", user_defined_type.qualified_name()),
+                    true,
+                )?;
             }
             enum_external_crates.push(enum_external_crate);
         }
         for enum_external_crate in enum_external_crates {
             workspace.add_external_crate(enum_external_crate);
         }
+        self.check_crate_names(&workspace)?;
 
         if self.clear_existing {
             // Clear up any directory or file that may already exist at the

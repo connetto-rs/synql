@@ -393,13 +393,15 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
     /// workspace TOML declares the member only when a generated crate or a
     /// member inherits it with `workspace = true`. While the manifest of a
     /// member does not exist yet, every member and every
-    /// [`external_crate`](Self::external_crate) is declared.
+    /// [`external_crate`](Self::external_crate) is declared. The generation
+    /// refuses a member sharing its name or its directory with another crate
+    /// of the workspace.
     ///
     /// # Arguments
     /// * `member` - The member to add.
     #[must_use]
     pub fn member(mut self, member: TomlDependency) -> Self {
-        if !self.members.iter().any(|m| m.name() == member.name()) {
+        if !self.members.contains(&member) {
             self.members.push(member);
         }
         self

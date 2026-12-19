@@ -2,7 +2,7 @@
 //! itself, through which another schema is generated on top of its crates.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     str::FromStr,
 };
@@ -138,6 +138,11 @@ impl BaseCrates {
     /// with [`SynQLBuilder::single_crate`](crate::structs::SynQLBuilder::single_crate).
     pub(crate) fn is_single_crate(&self, name: &str) -> bool {
         self.single_crates.contains(name)
+    }
+
+    /// Returns the names of the crates, each once and in order.
+    pub(crate) fn names(&self) -> BTreeSet<&str> {
+        self.tables.values().chain(self.types.values()).map(TomlDependency::name).collect()
     }
 }
 

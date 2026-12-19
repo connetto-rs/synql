@@ -3,7 +3,7 @@
 
 mod builder;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 mod core_types;
@@ -157,6 +157,12 @@ impl Workspace {
     /// when the workspace generates the type itself.
     pub fn base_type_crate(&self, qualified_name: &str) -> Option<&TomlDependency> {
         self.base_crates.enum_type(qualified_name)
+    }
+
+    /// Returns the names of the crates of the base workspace, each once and
+    /// in order.
+    pub(crate) fn base_crate_names(&self) -> BTreeSet<&str> {
+        self.base_crates.names()
     }
 
     #[inline]
