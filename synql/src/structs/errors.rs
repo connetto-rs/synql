@@ -77,17 +77,29 @@ pub enum Error {
         /// Name of the column.
         column_name: String,
     },
-    #[error("The {first} and the {second} would both generate the Rust crate `{crate_ident}`")]
-    /// Two generated crates whose names fold to the same Rust crate name, as
-    /// the crates of the enum types `"Mood"` and `mood`, or of the enum type
-    /// `mood` and the table `public_mood`.
+    #[error("The {first} and the {second} would both be the Rust crate `{crate_ident}`")]
+    /// Two crates of the workspace whose names fold to the same Rust crate
+    /// name, as the crates of the enum types `"Mood"` and `mood`, the crate
+    /// of the table `notes` and a member named after it, or a sink crate and
+    /// an external crate of one name.
     CrateNameClash {
-        /// The table or enum type generated first.
+        /// What the crate claimed first holds or where it comes from.
         first: String,
-        /// The table or enum type generated second.
+        /// What the crate claimed second holds or where it comes from.
         second: String,
         /// The Rust crate name both crates would have.
         crate_ident: String,
+    },
+    #[error("The {first} and the {second} would both sit at `{path}`")]
+    /// A member at the directory of a generated crate or of another member,
+    /// whose manifest the generation would overwrite or list twice.
+    CratePathClash {
+        /// What the crate claimed first holds or where it comes from.
+        first: String,
+        /// The member claimed second.
+        second: String,
+        /// The directory of the member, relative to the workspace.
+        path: String,
     },
     #[error(
         "The {first} and the {second} would both generate the module `{module_ident}` of the single crate"

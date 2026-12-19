@@ -1,11 +1,9 @@
 //! Submodule implementing the extension of a workspace TOML, which another
 //! generation or the user writes, with the entries of a generation.
 
-use std::path::{Component, Path};
-
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike};
 
-use super::WorkspaceTomlEntries;
+use super::{WorkspaceTomlEntries, same_path};
 use crate::{
     structs::{SynQL, TomlDependency, WorkspaceManifestDefect},
     traits::SynQLDatabaseLike,
@@ -111,16 +109,6 @@ fn extend_manifest(
     }
 
     Ok(document.to_string())
-}
-
-/// Returns whether the relative paths `left` and `right` name the same
-/// directory, whether or not they start with `./`.
-fn same_path(left: &str, right: &str) -> bool {
-    /// Returns the components of `path` past any `.`.
-    fn components(path: &str) -> impl Iterator<Item = Component<'_>> {
-        Path::new(path).components().filter(|component| *component != Component::CurDir)
-    }
-    components(left).eq(components(right))
 }
 
 /// Returns `dependency` as the value of its entry in a TOML table, laid out
