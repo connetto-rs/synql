@@ -133,6 +133,10 @@ pub enum Error {
     #[error("Database contains more than {0} columns, which is unsupported")]
     /// Error indicating the database has more columns than supported.
     TooManyColumns(usize),
+    #[error(transparent)]
+    /// The workspace cannot be built, for instance because two different
+    /// external crates share a name.
+    Workspace(#[from] crate::structs::WorkspaceBuilderError),
     #[error("I/O error: {0}")]
     /// I/O error.
     IO(#[from] std::io::Error),

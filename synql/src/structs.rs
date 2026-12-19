@@ -7,7 +7,7 @@ mod synql;
 pub use synql::{SynQL, SynQLBuilder};
 mod workspace;
 pub(crate) use workspace::toml_string;
-pub use workspace::{Workspace, WorkspaceBuilder};
+pub use workspace::{Workspace, WorkspaceBuilder, WorkspaceBuilderError};
 mod external_crate;
 pub use external_crate::{ExternalCrate, ExternalCrateBuilder};
 mod enum_variant;

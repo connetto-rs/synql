@@ -782,7 +782,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
             .crate_base_path(self.crate_base_path.to_path_buf())
             .name(self.name.as_deref().unwrap_or_else(|| self.database.catalog_name()))
             .expect("Invalid workspace name")
-            .external_crates(self.external_crates.iter().cloned())
+            .external_crates(self.external_crates.iter().cloned())?
             .rosetta_utc()
             .rosetta_time()
             .core()

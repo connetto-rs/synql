@@ -232,11 +232,13 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
         self
     }
 
-    /// Adds an external crate to the workspace.
+    /// Adds an external crate to the workspace, which replaces the crate
+    /// SynQL ships under its name.
     ///
     /// The workspace TOML declares it only when a generated crate or a
     /// [`member`](Self::member) inherits it with `workspace = true`, or while
-    /// the manifest of a member does not exist yet.
+    /// the manifest of a member does not exist yet. The generation refuses
+    /// two different external crates of one name.
     #[must_use]
     #[inline]
     pub fn external_crate(mut self, external_crate: ExternalCrate) -> Self {
