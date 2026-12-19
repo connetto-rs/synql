@@ -8,7 +8,7 @@ use std::{
 };
 mod core_types;
 
-pub use builder::WorkspaceBuilder;
+pub use builder::{WorkspaceBuilder, WorkspaceBuilderError};
 use syn::Type;
 
 use crate::structs::{

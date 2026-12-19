@@ -8,8 +8,11 @@ use crate::structs::{
 
 /// Builder for the `Workspace` struct.
 pub struct WorkspaceBuilder {
-    /// External crates made available within the workspace.
+    /// External crates the caller makes available within the workspace.
     external_crates: Vec<ExternalCrate>,
+    /// Crates SynQL ships, made available unless the caller describes a
+    /// crate of the same name.
+    built_in_crates: Vec<ExternalCrate>,
     /// Name of the workspace.
     name: String,
     /// Path where the workspace is being created.
@@ -37,6 +40,7 @@ impl Default for WorkspaceBuilder {
     fn default() -> Self {
         Self {
             external_crates: Vec::new(),
+            built_in_crates: Vec::new(),
             name: "synql-workspace".to_string(),
             path: PathBuf::from("synql_workspace"),
             crate_base_path: PathBuf::from("."),
@@ -51,13 +55,17 @@ impl Default for WorkspaceBuilder {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 /// Enumeration of errors that can occur during the building of a
 /// `Workspace`.
 pub enum WorkspaceBuilderError {
     #[error("The name of the workspace is invalid")]
     /// The name of the workspace is invalid.
     InvalidName,
+    #[error("The external crate `{0}` is described twice, differently")]
+    /// Two different descriptions of the external crate of this name, which
+    /// the workspace TOML would declare twice.
+    DuplicateExternalCrate(String),
 }
 
 impl WorkspaceBuilder {
@@ -166,117 +174,154 @@ impl WorkspaceBuilder {
         self
     }
 
-    /// Adds an external crate to the workspace.
+    /// Adds an external crate to the workspace, which replaces the built-in
+    /// crate of its name and precedes the built-in crates for the postgres
+    /// types both map.
     ///
     /// # Arguments
     /// * `external_crate` - The external crate to add.
-    #[must_use]
-    pub fn external_crate(mut self, external_crate: ExternalCrate) -> Self {
-        if !self.external_crates.contains(&external_crate) {
-            self.external_crates.push(external_crate);
+    ///
+    /// # Errors
+    ///
+    /// Returns `WorkspaceBuilderError::DuplicateExternalCrate` if the
+    /// workspace already holds a different external crate of the same name.
+    pub fn external_crate(
+        mut self,
+        external_crate: ExternalCrate,
+    ) -> Result<Self, WorkspaceBuilderError> {
+        match self.external_crates.iter().find(|held| held.name() == external_crate.name()) {
+            Some(held) if *held == external_crate => {}
+            Some(_) => {
+                return Err(WorkspaceBuilderError::DuplicateExternalCrate(
+                    external_crate.name().to_owned(),
+                ));
+            }
+            None => self.external_crates.push(external_crate),
         }
+        Ok(self)
+    }
+
+    /// Adds a crate SynQL ships, which replaces the built-in crate of its
+    /// name.
+    fn built_in_crate(mut self, external_crate: ExternalCrate) -> Self {
+        self.built_in_crates.retain(|held| held.name() != external_crate.name());
+        self.built_in_crates.push(external_crate);
         self
     }
 
     /// Adds the `std` external crate to the workspace.
     #[must_use]
     pub fn std(self) -> Self {
-        self.external_crate(ExternalCrate::std())
+        self.built_in_crate(ExternalCrate::std())
     }
 
     /// Adds the `rosetta_time` external crate to the workspace.
     #[must_use]
     pub fn rosetta_time(self) -> Self {
-        self.external_crate(ExternalCrate::rosetta_time())
+        self.built_in_crate(ExternalCrate::rosetta_time())
     }
 
     /// Adds the `serde` external crate to the workspace.
     #[must_use]
     pub fn serde(self) -> Self {
-        self.external_crate(ExternalCrate::serde())
+        self.built_in_crate(ExternalCrate::serde())
     }
 
     /// Adds the `serde_json` external crate to the workspace.
     #[must_use]
     pub fn serde_json(self) -> Self {
-        self.external_crate(ExternalCrate::serde_json())
+        self.built_in_crate(ExternalCrate::serde_json())
     }
 
     /// Adds the `diesel_builders` external crate to the workspace.
     #[must_use]
     pub fn diesel_builders(self, number_of_columns: MaximalNumberOfColumns) -> Self {
-        self.external_crate(ExternalCrate::diesel_builders(number_of_columns))
+        self.built_in_crate(ExternalCrate::diesel_builders(number_of_columns))
     }
 
     /// Adds the `rosetta_utc` external crate to the workspace.
     #[must_use]
     pub fn rosetta_utc(self) -> Self {
-        self.external_crate(ExternalCrate::rosetta_utc())
+        self.built_in_crate(ExternalCrate::rosetta_utc())
     }
 
     /// Adds the `regex` external crate to the workspace.
     #[must_use]
     pub fn regex(self) -> Self {
-        self.external_crate(ExternalCrate::regex())
+        self.built_in_crate(ExternalCrate::regex())
     }
 
     /// Adds the `sql-values` external crate to the workspace.
     #[must_use]
     pub fn sql_values(self) -> Self {
-        self.external_crate(ExternalCrate::sql_values())
+        self.built_in_crate(ExternalCrate::sql_values())
     }
 
     /// Adds the `validation_errors` external crate to the workspace.
     #[must_use]
     pub fn validation_errors(self) -> Self {
-        self.external_crate(ExternalCrate::validation_errors())
+        self.built_in_crate(ExternalCrate::validation_errors())
     }
 
     /// Adds the core external crate to the workspace.
     #[must_use]
     pub fn core(self) -> Self {
-        self.external_crate(ExternalCrate::core())
+        self.built_in_crate(ExternalCrate::core())
     }
 
     /// Adds the diesel external crate to the workspace.
     #[must_use]
     pub fn diesel(self, number_of_columns: MaximalNumberOfColumns) -> Self {
-        self.external_crate(ExternalCrate::diesel(number_of_columns))
+        self.built_in_crate(ExternalCrate::diesel(number_of_columns))
     }
 
     /// Adds the `sqlitegis` external crate, and the `diesel` crate it
     /// extends, to the workspace.
     #[must_use]
     pub fn sqlitegis(self, number_of_columns: MaximalNumberOfColumns) -> Self {
-        self.external_crate(ExternalCrate::sqlitegis()).diesel(number_of_columns)
+        self.built_in_crate(ExternalCrate::sqlitegis()).diesel(number_of_columns)
     }
 
     /// Adds the `rosetta_uuid` external crate to the workspace.
     #[must_use]
     pub fn rosetta_uuid(self) -> Self {
-        self.external_crate(ExternalCrate::rosetta_uuid())
+        self.built_in_crate(ExternalCrate::rosetta_uuid())
     }
 
-    /// Adds multiple external crates to the workspace.
+    /// Adds multiple external crates to the workspace, each as
+    /// [`external_crate`](Self::external_crate) adds it.
     ///
     /// # Arguments
     /// * `external_crates` - The external crates to add.
-    #[must_use]
-    pub fn external_crates<I>(mut self, external_crates: I) -> Self
+    ///
+    /// # Errors
+    ///
+    /// Returns `WorkspaceBuilderError::DuplicateExternalCrate` if two
+    /// different external crates share a name.
+    pub fn external_crates<I>(mut self, external_crates: I) -> Result<Self, WorkspaceBuilderError>
     where
         I: IntoIterator<Item = ExternalCrate>,
     {
         for external_crate in external_crates {
-            self = self.external_crate(external_crate);
+            self = self.external_crate(external_crate)?;
         }
-        self
+        Ok(self)
     }
 }
 
 impl From<WorkspaceBuilder> for Workspace {
     fn from(builder: WorkspaceBuilder) -> Self {
+        let mut built_in_crates = builder.built_in_crates;
+        built_in_crates.retain(|built_in| {
+            builder
+                .external_crates
+                .iter()
+                .all(|external_crate| external_crate.name() != built_in.name())
+        });
+        let mut external_crates = builder.external_crates;
+        external_crates.append(&mut built_in_crates);
         Workspace {
-            external_crates: builder.external_crates,
+            external_crates,
             name: builder.name,
             path: builder.path,
             crate_base_path: builder.crate_base_path,

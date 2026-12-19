@@ -246,3 +246,65 @@ fn an_unreadable_member_manifest_is_refused() {
     let result = synql.generate();
     assert!(matches!(result, Err(synql::Error::IO(_))), "{result:?}");
 }
+
+#[test]
+fn a_registered_crate_named_as_a_built_in_one_is_declared_once() {
+    let manifest = generate_workspace(
+        "CREATE TABLE readings (id INT PRIMARY KEY, value REAL NOT NULL CHECK (value > 0.5));",
+        &[],
+        |builder| {
+            builder.external_crate(
+                ExternalCrate::new("sql-values")
+                    .expect("A valid crate name")
+                    .version("0.7")
+                    .expect("A valid version")
+                    .git("https://github.com/connetto-rs/sql-values", "main")
+                    .expect("A valid git source")
+                    .into(),
+            )
+        },
+    )
+    .expect("Unable to generate workspace");
+    let declarations = manifest
+        .lines()
+        .skip_while(|line| *line != "[workspace.dependencies]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter(|line| line.starts_with("sql-values "))
+        .collect::<Vec<_>>();
+    assert_eq!(declarations.len(), 1, "{manifest}");
+    assert!(declarations[0].contains("version = \"0.7\""), "{manifest}");
+}
+
+#[test]
+fn two_different_registered_crates_of_one_name_are_refused() {
+    let result = generate_workspace("CREATE TABLE notes (id INT PRIMARY KEY);", &[], |builder| {
+        builder.external_crate(followed()).external_crate(
+            ExternalCrate::new("followed")
+                .expect("A valid crate name")
+                .version("2.0")
+                .expect("A valid version")
+                .into(),
+        )
+    });
+    assert!(
+        matches!(
+            &result,
+            Err(synql::Error::Workspace(WorkspaceBuilderError::DuplicateExternalCrate(name)))
+                if name == "followed"
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_crate_registered_twice_is_declared_once() {
+    let manifest = generate_workspace(
+        "CREATE TABLE notes (id INT PRIMARY KEY);",
+        &[("later", None)],
+        |builder| builder.external_crate(followed()).external_crate(followed()),
+    )
+    .expect("Unable to generate workspace");
+    let dependencies = section_names(&manifest, "[workspace.dependencies]");
+    assert_eq!(dependencies.iter().filter(|name| *name == "followed").count(), 1, "{manifest}");
+}
