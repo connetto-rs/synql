@@ -6,8 +6,6 @@
 //! translate to `Option` values, `None` standing for NULL, and every operator
 //! propagates NULL as SQL's three-valued logic does.
 
-use std::borrow::Cow;
-
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote};
 use sql_traits::{
@@ -17,10 +15,15 @@ use sql_traits::{
     utils::normalize_postgres_type,
 };
 use sqlparser::ast::{
-    Array, ArrayElemTypeDef, BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg,
-    FunctionArgExpr, FunctionArguments, InTarget, Interval, UnaryOperator, Value, ValueWithSpan,
+    BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr,
+    FunctionArguments, Interval, UnaryOperator, Value, ValueWithSpan,
 };
-use sqlparser_expr_eval::{builtin_type, sql_values::postgres::BuiltinType, syntax::unnest};
+use sqlparser_expr_eval::{
+    builtin_type,
+    predicate::{Matching, PatternMatch, listed, pattern_match, through_kept_casts, unlisted},
+    sql_values::postgres::BuiltinType,
+    syntax::unnest,
+};
 
 use super::{
     interval::fixed_microseconds, like_pattern::LikePattern, regex_pattern::RegexPattern,
@@ -178,89 +181,13 @@ fn is_now(expr: &Expr) -> bool {
     matches!(unnest(expr), Expr::Function(function) if is_call_to(function, "now"))
 }
 
-/// Returns whether the type is `text` or `character varying` without a
-/// length, which PostgreSQL prints a quoted literal it resolves to text as.
-fn is_unbounded_text(data_type: &DataType) -> bool {
-    matches!(data_type, DataType::Text | DataType::Varchar(None) | DataType::CharacterVarying(None))
-}
-
-/// Returns the value of a literal, written as it is or, for a quoted
-/// literal, cast to `text` or `character varying` without a length.
+/// Returns the value of a literal, read through the casts that keep its
+/// value, as PostgreSQL prints `'v'::text`.
 fn literal_value(expr: &Expr) -> Option<&Value> {
-    match unnest(expr) {
+    match through_kept_casts(expr) {
         Expr::Value(ValueWithSpan { value, .. }) => Some(value),
-        Expr::Cast { kind: CastKind::DoubleColon, expr: literal, data_type, format: None }
-            if is_unbounded_text(data_type) =>
-        {
-            literal_value(literal).filter(|value| matches!(value, Value::SingleQuotedString(_)))
-        }
         _ => None,
     }
-}
-
-/// Returns the members of an array written `ARRAY[…]`, or of one cast to an
-/// array type, each cast to the element type as the cast of the array casts
-/// them.
-fn array_members(array: &Expr) -> Option<Cow<'_, [Expr]>> {
-    match unnest(array) {
-        Expr::Array(Array { elem, .. }) => Some(Cow::Borrowed(elem)),
-        Expr::Cast {
-            kind: CastKind::DoubleColon,
-            expr: array,
-            data_type: DataType::Array(ArrayElemTypeDef::SquareBracket(element_type, None)),
-            format: None,
-        } => {
-            let Expr::Array(Array { elem, .. }) = unnest(array) else {
-                return None;
-            };
-            Some(Cow::Owned(
-                elem.iter()
-                    .map(|member| {
-                        Expr::Cast {
-                            kind: CastKind::DoubleColon,
-                            expr: Box::new(member.clone()),
-                            data_type: element_type.as_ref().clone(),
-                            format: None,
-                        }
-                    })
-                    .collect(),
-            ))
-        }
-        _ => None,
-    }
-}
-
-/// Returns the pattern and the escape of a call to `similar_to_escape`, as
-/// PostgreSQL prints `SIMILAR TO`, the escape being `None` when the call
-/// takes the default one.
-fn similar_to_escape_arguments(pattern: &Expr) -> Option<(&Expr, Option<&Expr>)> {
-    let Expr::Function(function) = unnest(pattern) else {
-        return None;
-    };
-    if !is_call_to(function, "similar_to_escape") {
-        return None;
-    }
-    match call_arguments(function) {
-        [FunctionArg::Unnamed(FunctionArgExpr::Expr(pattern))] => Some((pattern, None)),
-        [
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(pattern)),
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(escape)),
-        ] => Some((pattern, Some(escape))),
-        _ => None,
-    }
-}
-
-/// Returns whether PostgreSQL's `~~`, `~~*`, `!~~` or `!~~*`, the operators
-/// of `LIKE`, `ILIKE`, `NOT LIKE` and `NOT ILIKE`, is negated and whether it
-/// ignores case, or `None` for another operator.
-fn like_operator(op: &BinaryOperator) -> Option<(bool, bool)> {
-    Some(match op {
-        BinaryOperator::PGLikeMatch => (false, false),
-        BinaryOperator::PGILikeMatch => (false, true),
-        BinaryOperator::PGNotLikeMatch => (true, false),
-        BinaryOperator::PGNotILikeMatch => (true, true),
-        _ => return None,
-    })
 }
 
 /// Returns whether the expression is an interval, written `INTERVAL '…'` or
@@ -616,11 +543,15 @@ pub(super) fn compares_floats<DB: DatabaseLike>(
         Expr::BinaryOp { left, op, right } if Comparison::of(op).is_some() => {
             Ok(reads_float(left, context)? || reads_float(right, context)?)
         }
-        Expr::Between { expr: value, .. }
-        | Expr::In { expr: value, .. }
-        | Expr::AnyOp { left: value, .. }
-        | Expr::AllOp { left: value, .. } => reads_float(value, context),
-        _ => Ok(false),
+        Expr::Between { expr: value, .. } | Expr::In { expr: value, .. } => {
+            reads_float(value, context)
+        }
+        _ => {
+            match listed(expression).or_else(|| unlisted(expression)) {
+                Some((value, _)) => reads_float(value, context),
+                None => Ok(false),
+            }
+        }
     }
 }
 
@@ -979,16 +910,11 @@ where
 
     /// Returns the operand as the dedicated validation errors read it.
     fn mapped_operand<'expr>(&self, expr: &'expr Expr) -> Result<Mapped<'expr, 'db, DB>, Error> {
-        if let Some(value) = literal_value(expr) {
-            return Ok(Mapped::Literal(value, None));
-        }
-        let expr = unnest(expr);
+        let expr = through_kept_casts(expr);
         match expr {
+            Expr::Value(ValueWithSpan { value, .. }) => Ok(Mapped::Literal(value, None)),
             Expr::Cast { kind: CastKind::DoubleColon, expr: literal, data_type, format: None }
-                if matches!(
-                    unnest(literal),
-                    Expr::Value(ValueWithSpan { value: Value::Number(..), .. })
-                ) =>
+                if matches!(literal_value(literal), Some(Value::Number(..))) =>
             {
                 Ok(literal_value(literal)
                     .map_or(Mapped::Other, |value| Mapped::Literal(value, Some(data_type))))
@@ -1522,6 +1448,15 @@ where
         expr: &Expr,
         type_hint: Option<ExternalTypeRef<'workspace>>,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        if let Some(matched) = pattern_match(expr) {
+            return self.pattern_operand(expr, matched, false);
+        }
+        if let Some((needle, list)) = listed(expr) {
+            return self.in_list(needle, list, false);
+        }
+        if let Some((needle, list)) = unlisted(expr) {
+            return self.in_list(needle, list, true);
+        }
         match expr {
             Expr::Nested(inner) => self.operand(inner, type_hint),
             Expr::Cast { kind, expr: inner, data_type, format: None, .. }
@@ -1549,17 +1484,6 @@ where
             }
             Expr::IsNull { expr: inner, .. } => self.null_test(inner, true),
             Expr::IsNotNull { expr: inner, .. } => self.null_test(inner, false),
-            Expr::Like {
-                negated,
-                any: false,
-                kind: sqlparser::ast::LikeKind::Like,
-                expr: text,
-                pattern,
-                escape_char: None,
-            } => self.like_operand(text, pattern, *negated, false),
-            Expr::ILike { negated, any: false, expr: text, pattern, escape_char: None } => {
-                self.like_operand(text, pattern, *negated, true)
-            }
             Expr::Function(function) if is_call_to(function, "length") => {
                 self.unary_builtin_operand(
                     function,
@@ -1602,30 +1526,12 @@ where
             Expr::BinaryOp {
                 left: text,
                 op:
-                    op @ (BinaryOperator::PGLikeMatch
-                    | BinaryOperator::PGILikeMatch
-                    | BinaryOperator::PGNotLikeMatch
-                    | BinaryOperator::PGNotILikeMatch),
-                right: pattern,
-            } => self.like_match(text, op, pattern, false),
-            Expr::AnyOp { left: needle, compare_op, right: array, .. } => {
-                self.array_comparison(expr, needle, compare_op, array, &BinaryOperator::Or)
-            }
-            Expr::AllOp { left: needle, compare_op, right: array } => {
-                self.array_comparison(expr, needle, compare_op, array, &BinaryOperator::And)
-            }
-            Expr::BinaryOp {
-                left: text,
-                op:
                     op @ (BinaryOperator::PGRegexMatch
                     | BinaryOperator::PGRegexIMatch
                     | BinaryOperator::PGRegexNotMatch
                     | BinaryOperator::PGRegexNotIMatch),
                 right: pattern,
             } => self.regex_operand(text, op, pattern),
-            Expr::SimilarTo { negated, expr: text, pattern, escape_char } => {
-                self.similar_operand(text, pattern, escape_char.as_deref(), *negated)
-            }
             Expr::IsJson { expr: text, kind: None, unique_keys: None, negated } => {
                 self.json_test(text, *negated)
             }
@@ -1635,9 +1541,6 @@ where
                 self.logical(op, left, right)
             }
             Expr::UnaryOp { op: UnaryOperator::Not, expr: negated } => self.negation(negated),
-            Expr::In { expr: needle, target: InTarget::List(list), negated, global: false } => {
-                self.in_list(needle, list, *negated)
-            }
             Expr::Between { expr: value, negated, low, high } => {
                 self.between(value, low, high, *negated)
             }
@@ -1784,30 +1687,16 @@ where
     /// The negation of `LIKE`, `ILIKE` and `IS JSON` is `NOT LIKE`, `NOT ILIKE`
     /// and `IS NOT JSON`, and the negation of a negation is its operand.
     fn negation(&self, expr: &Expr) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        match unnest(expr) {
+        let expr = unnest(expr);
+        if let Some(matched) = pattern_match(expr)
+            && matched.matching != Matching::SimilarTo
+        {
+            return self.pattern_operand(expr, matched, true);
+        }
+        match expr {
             Expr::UnaryOp { op: UnaryOperator::Not, expr: negated } => {
                 self.negation_operand(negated)
             }
-            Expr::Like {
-                negated,
-                any: false,
-                kind: sqlparser::ast::LikeKind::Like,
-                expr: text,
-                pattern,
-                escape_char: None,
-            } => self.like_operand(text, pattern, !*negated, false),
-            Expr::ILike { negated, any: false, expr: text, pattern, escape_char: None } => {
-                self.like_operand(text, pattern, !*negated, true)
-            }
-            Expr::BinaryOp {
-                left: text,
-                op:
-                    op @ (BinaryOperator::PGLikeMatch
-                    | BinaryOperator::PGILikeMatch
-                    | BinaryOperator::PGNotLikeMatch
-                    | BinaryOperator::PGNotILikeMatch),
-                right: pattern,
-            } => self.like_match(text, op, pattern, true),
             Expr::IsJson { expr: text, kind: None, unique_keys: None, negated } => {
                 self.json_test(text, !*negated)
             }
@@ -1894,28 +1783,6 @@ where
         )
     }
 
-    /// Translates `ANY`, joined by OR as `junction`, or `ALL`, joined by AND,
-    /// as the comparisons of the needle with each member of the array, as
-    /// PostgreSQL prints `IN` and `NOT IN`, refusing an empty array.
-    fn array_comparison(
-        &self,
-        expr: &Expr,
-        needle: &Expr,
-        op: &BinaryOperator,
-        array: &Expr,
-        junction: &BinaryOperator,
-    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        let unsupported = || self.unsupported(UnsupportedCheck::Expression(expr.to_string()));
-        let comparison = Comparison::of(op).ok_or_else(unsupported)?;
-        let members = array_members(array).ok_or_else(unsupported)?;
-        self.joined_comparisons(
-            members.iter().map(|member| (needle, member)),
-            comparison,
-            junction,
-            unsupported,
-        )
-    }
-
     /// Translates `BETWEEN` as the AND of the value being at least the lower
     /// bound and at most the upper bound, and `NOT BETWEEN` as the OR of the
     /// value being below the lower bound or above the upper bound, as
@@ -1988,19 +1855,26 @@ where
         })
     }
 
-    /// Translates PostgreSQL's `~~`, `~~*`, `!~~` or `!~~*`, the operators
-    /// `LIKE`, `ILIKE`, `NOT LIKE` and `NOT ILIKE` print as, or its negation
-    /// when `negate`.
-    fn like_match(
+    /// Translates the pattern match `expr` reads as, or its negation when
+    /// `negate`, refusing a `LIKE` or `ILIKE` with an escape.
+    fn pattern_operand(
         &self,
-        text: &Expr,
-        op: &BinaryOperator,
-        pattern: &Expr,
+        expr: &Expr,
+        matched: PatternMatch<'_>,
         negate: bool,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
-        let (negated, case_insensitive) = like_operator(op)
-            .ok_or_else(|| self.unsupported(UnsupportedCheck::Operator(op.to_string())))?;
-        self.like_operand(text, pattern, negated != negate, case_insensitive)
+        let PatternMatch { subject, matching, negated, pattern, escape } = matched;
+        let negated = negated != negate;
+        match (matching, escape) {
+            (Matching::Like, None) => self.like_operand(subject, pattern, negated, false),
+            (Matching::ILike, None) => self.like_operand(subject, pattern, negated, true),
+            (Matching::SimilarTo, escape) => {
+                self.similar_operand(subject, pattern, escape, negated)
+            }
+            (Matching::Like | Matching::ILike, Some(_)) => {
+                Err(self.unsupported(UnsupportedCheck::Expression(expr.to_string())))
+            }
+        }
     }
 
     /// Translates `LIKE` against a literal pattern, or `ILIKE` when
@@ -2046,9 +1920,7 @@ where
     }
 
     /// Translates PostgreSQL's `~`, `~*`, `!~` or `!~*` against a literal
-    /// pattern, or against the regular expression `similar_to_escape` makes
-    /// of a literal pattern as PostgreSQL prints `SIMILAR TO`, NULL when the
-    /// text is NULL.
+    /// pattern, NULL when the text is NULL.
     fn regex_operand(
         &self,
         text: &Expr,
@@ -2058,11 +1930,7 @@ where
         let text = self.text_operand(text, &op.to_string())?;
         let case_insensitive =
             matches!(op, BinaryOperator::PGRegexIMatch | BinaryOperator::PGRegexNotIMatch);
-        let syntax = match similar_to_escape_arguments(pattern) {
-            Some((similar, escape)) => Cow::Owned(self.similar_expression(similar, escape)?),
-            None => Cow::Borrowed(self.pattern_literal(pattern)?),
-        };
-        let regex = RegexPattern::parse(&syntax, case_insensitive)
+        let regex = RegexPattern::parse(self.pattern_literal(pattern)?, case_insensitive)
             .ok_or_else(|| self.unsupported_pattern(pattern))?;
         let negated =
             matches!(op, BinaryOperator::PGRegexNotMatch | BinaryOperator::PGRegexNotIMatch);
@@ -2200,7 +2068,7 @@ where
 
     /// Returns the text of the literal pattern of `LIKE`, `ILIKE`, a regular
     /// expression match or `SIMILAR TO`, or of the escape of `SIMILAR TO`,
-    /// written as it is or cast to `text` as PostgreSQL prints it.
+    /// read through the casts that keep its value.
     fn pattern_literal<'pattern>(&self, pattern: &'pattern Expr) -> Result<&'pattern str, Error> {
         match literal_value(pattern) {
             Some(Value::SingleQuotedString(literal)) => Ok(literal),
