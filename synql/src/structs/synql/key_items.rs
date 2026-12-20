@@ -15,7 +15,7 @@ use crate::{
     traits::{
         SynQLDatabaseLike,
         column::ColumnSynLike,
-        table::{TableSynLike, foreign_key_signature},
+        table::{TableSynLike, foreign_key_signature, foreign_keys_by_position},
     },
 };
 
@@ -229,7 +229,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
     ) -> Result<Vec<KeyReference<'db, DB>>, crate::Error> {
         let database = self.database;
         let mut references = Vec::new();
-        'foreign_keys: for foreign_key in table.foreign_keys(database)? {
+        'foreign_keys: for foreign_key in foreign_keys_by_position(table, database)? {
             if foreign_key.is_extension_foreign_key(database)? {
                 continue;
             }

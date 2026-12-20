@@ -10,7 +10,7 @@ use quote::quote;
 use sql_traits::{
     errors::LookupError,
     structs::{ExpressionContext, ExpressionScope},
-    traits::{CheckConstraintLike, DatabaseLike},
+    traits::{CheckConstraintLike, DatabaseLike, TableLike},
 };
 use sqlparser::ast::{BinaryOperator, CastKind, Expr, visit_expressions};
 
@@ -76,13 +76,18 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
             .map(|sub_expression| translator.parse(&sub_expression))
             .collect::<Result<Vec<Check>, _>>()?;
 
-        let relevant_optional_columns = self
+        let mut relevant_optional_columns = self
             .columns(database)?
             .filter(|column| !contextual_columns.iter().any(|c| c == column))
             .collect::<Vec<_>>();
         if relevant_optional_columns.is_empty() {
             return Ok(quote! { #(#checks)* });
         }
+        let table = self.table(database)?;
+        let table_columns = table.columns(database)?.collect::<Vec<_>>();
+        relevant_optional_columns.sort_unstable_by_key(|column| {
+            table_columns.iter().position(|candidate| candidate == column)
+        });
 
         // A check on a single column runs with that column in context, so at
         // least two columns remain to read here.
@@ -90,7 +95,7 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
             .iter()
             .map(ColumnSynLike::column_snake_ident)
             .collect::<Vec<_>>();
-        let table_ident = self.table(database)?.table_snake_ident();
+        let table_ident = table.table_snake_ident();
         let pattern = quote! { (#(Some(#column_idents)),*) };
         let values = quote! { (#(<Self as diesel_builders::MayGetColumn<#table_ident::#column_idents>>::may_get_column_ref(self)),*) };
         Ok(match checks.as_slice() {
