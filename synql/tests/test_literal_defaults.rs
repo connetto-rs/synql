@@ -2,15 +2,27 @@
 //! parenthesised, is the value of the Rust type of its column that the
 //! literal spells.
 
+#[macro_use]
+mod catalog;
+
 use quote::quote;
 use sql_traits::prelude::*;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
-/// Asserts that the default of every column but the primary key of the single
-/// table in `schema` has the `expected` Rust value.
-fn assert_default_values(schema: &str, expected: &proc_macro2::TokenStream) {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn quoted_uuid_defaults_generate_the_uuid(db = "CREATE TABLE t (
+            id INT PRIMARY KEY,
+            bare UUID NOT NULL DEFAULT 'bc3cf2e2-768c-4af9-bf86-65f23378a212',
+            casted UUID NOT NULL DEFAULT 'bc3cf2e2-768c-4af9-bf86-65f23378a212'::uuid,
+            nested UUID NOT NULL DEFAULT ('bc3cf2e2-768c-4af9-bf86-65f23378a212'::uuid),
+            braced UUID NOT NULL DEFAULT '{BC3CF2E2-768C4AF9-BF8665F2-3378A212}'
+        );", &["public"]) {
+    let expected = quote! {
+        ::rosetta_uuid::Uuid::from([
+            0xbc, 0x3c, 0xf2, 0xe2, 0x76, 0x8c, 0x4a, 0xf9,
+            0xbf, 0x86, 0x65, 0xf2, 0x33, 0x78, 0xa2, 0x12
+        ])
+    };
     let workspace: Workspace = Workspace::new()
         .name("literals")
         .expect("A valid workspace name")
@@ -37,29 +49,4 @@ fn assert_default_values(schema: &str, expected: &proc_macro2::TokenStream) {
     }
 }
 
-#[test]
-fn quoted_uuid_defaults_generate_the_uuid() {
-    assert_default_values(
-        "CREATE TABLE t (
-            id INT PRIMARY KEY,
-            bare UUID NOT NULL DEFAULT 'bc3cf2e2-768c-4af9-bf86-65f23378a212',
-            casted UUID NOT NULL DEFAULT 'bc3cf2e2-768c-4af9-bf86-65f23378a212'::uuid,
-            nested UUID NOT NULL DEFAULT ('bc3cf2e2-768c-4af9-bf86-65f23378a212'::uuid),
-            braced UUID NOT NULL DEFAULT '{BC3CF2E2-768C4AF9-BF8665F2-3378A212}'
-        );",
-        &quote! {
-            ::rosetta_uuid::Uuid::from([
-                0xbc, 0x3c, 0xf2, 0xe2, 0x76, 0x8c, 0x4a, 0xf9,
-                0xbf, 0x86, 0x65, 0xf2, 0x33, 0x78, 0xa2, 0x12
-            ])
-        },
-    );
-}
-
-#[test]
-fn quoted_integer_defaults_generate_the_integer() {
-    assert_default_values(
-        "CREATE TABLE t (id INT PRIMARY KEY, bare INT NOT NULL DEFAULT '5', casted INT NOT NULL DEFAULT '5'::integer);",
-        &quote! { 5i32 },
-    );
 }

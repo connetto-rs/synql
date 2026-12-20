@@ -12,7 +12,7 @@ pub enum Error {
         table_name: String,
         /// Name of the column whose type was not found.
         column_name: String,
-        /// SQL type of the column.
+        /// SQL type of the column, normalized as the workspace looks it up.
         sql_type: String,
     },
     #[error(

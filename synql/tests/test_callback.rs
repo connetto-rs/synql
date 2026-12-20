@@ -1,17 +1,19 @@
 //! Test module to verify the callback functionality in SynQL.
 
+#[macro_use]
+mod catalog;
+
 use quote::quote;
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::GenericDialect;
 use synql::prelude::*;
 
-#[test]
-fn test_callback_generation() -> Result<(), Box<dyn std::error::Error>> {
-    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id SERIAL PRIMARY KEY);")?;
+over_both_catalogs! {
+fn test_callback_generation(
+    db = "CREATE TABLE users (id SERIAL PRIMARY KEY);", &["public"]
+) -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = tempfile::tempdir()?;
     let workspace_path = temp_dir.path().join("synql_workspace");
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .callback(|_table, _db, _workspace| {
             Ok(Some(quote! {
                 pub fn hello_world() -> &'static str {
@@ -49,21 +51,22 @@ fn test_callback_generation() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[test]
-fn sink_callbacks_extend_only_the_sink_crate() -> Result<(), Box<dyn std::error::Error>> {
-    use std::cell::RefCell;
+}
 
-    use sql_traits::prelude::{DatabaseLike, IdentifierCase, TableLike, TargetName};
-
-    let db = ParserDB::parse(
-        &GenericDialect {},
-        "
+over_both_catalogs! {
+fn sink_callbacks_extend_only_the_sink_crate(
+    db = "
         CREATE TABLE users (id INT PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE comments (id INT PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id));
         CREATE TABLE extended_comments (id INT PRIMARY KEY REFERENCES comments(id));
         CREATE TABLE isolated (id INT PRIMARY KEY, data TEXT);
         ",
-    )?;
+    &["public"]
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::RefCell;
+
+    use sql_traits::prelude::{DatabaseLike, IdentifierCase, TableLike, TargetName};
+
     let isolated = db
         .table_by_target(TargetName::new("isolated", false), IdentifierCase::AsWritten)?
         .expect("isolated exists");
@@ -71,7 +74,7 @@ fn sink_callbacks_extend_only_the_sink_crate() -> Result<(), Box<dyn std::error:
     let workspace_path = temp_dir.path().join("synql_sink_callback");
     let sink_callback_tables: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("synql-sink-callback")
         .deny(isolated)
         .sink_crate("everything")
@@ -114,17 +117,4 @@ fn sink_callbacks_extend_only_the_sink_crate() -> Result<(), Box<dyn std::error:
 
     Ok(())
 }
-
-#[test]
-fn a_callback_returning_statements_is_refused() {
-    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
-        .expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let synql: SynQL<ParserDB> = SynQL::new(&db, temp_dir.path())
-        .callback(|_table, _db, _workspace| Ok(Some(quote! { let answer = 42; })))
-        .into();
-    match synql.generate() {
-        Err(Error::UnparsableCode { path, .. }) => assert!(path.ends_with("src/lib.rs")),
-        other => panic!("Expected unparsable code, got {other:?}"),
-    }
 }

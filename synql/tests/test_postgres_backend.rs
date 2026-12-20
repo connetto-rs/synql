@@ -5,10 +5,11 @@
 //! connection generic over the PostgreSQL backend, and checks it with
 //! `cargo check`, which needs no libpq.
 
+#[macro_use]
+mod catalog;
+
 use std::process::Command;
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -45,13 +46,12 @@ pub fn probes_insert_through_postgres<Conn: LoadConnection<Backend = Pg>>() {
 }
 ";
 
-#[test]
-fn rosetta_columns_insert_through_postgres() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn rosetta_columns_insert_through_postgres(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_postgres");
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("synql-postgres")
         .member(TomlDependency::new("inserter").path("inserter").expect("A valid path"))
         .generate_workspace_toml()
@@ -77,4 +77,5 @@ fn rosetta_columns_insert_through_postgres() {
         "The generated builder does not insert through PostgreSQL:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
 }

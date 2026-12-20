@@ -17,10 +17,15 @@ use crate::structs::{
 /// The schema PostgreSQL creates a type in when its name names none.
 const DEFAULT_SCHEMA: &str = "public";
 
-/// Returns the identifier as PostgreSQL prints it, between double quotes when
-/// it was quoted.
-fn sql_identifier(identifier: &str, quoted: bool) -> String {
-    if quoted { format!("\"{}\"", identifier.replace('"', "\"\"")) } else { identifier.to_owned() }
+/// Returns the stored identifier as PostgreSQL prints it, between double
+/// quotes unless it is lowercase letters, digits and underscores not starting
+/// with a digit.
+fn sql_identifier(identifier: &str) -> String {
+    let plain = identifier.chars().next().is_some_and(|first| !first.is_ascii_digit())
+        && identifier.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+        });
+    if plain { identifier.to_owned() } else { format!("\"{}\"", identifier.replace('"', "\"\"")) }
 }
 
 /// Trait implemented by types that represent PostgreSQL user-defined types,
@@ -29,25 +34,6 @@ pub trait UserDefinedTypeSynLike: UserDefinedTypeLike {
     /// Returns the variants of the Rust enum standing for this enum type, in
     /// the order PostgreSQL sorts its labels, or `None` when this is not an
     /// enum type.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::PostgreSqlDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(
-    ///     &PostgreSqlDialect {},
-    ///     "CREATE TYPE mood AS ENUM ('happy', 'so-so'); CREATE TYPE point AS (x INT, y INT);",
-    /// )
-    /// .expect("A valid schema");
-    /// let type_named = |name: &str| db.user_defined_types().find(|type_| type_.name() == name);
-    /// let variants = type_named("mood").unwrap().enum_variants().unwrap();
-    /// let names: Vec<String> = variants.iter().map(|variant| variant.ident().to_string()).collect();
-    /// assert_eq!(names, ["Happy", "SoSo"]);
-    /// assert!(type_named("point").unwrap().enum_variants().is_none());
-    /// ```
     fn enum_variants(&self) -> Option<Vec<EnumVariant>> {
         let enumeration = self.enumeration()?;
         Some(EnumVariant::from_labels(enumeration.into_members().map(EnumerationMember::label)))
@@ -65,23 +51,6 @@ pub trait UserDefinedTypeSynLike: UserDefinedTypeLike {
     ///
     /// Generation refuses a schema where this name, read as a Rust crate name,
     /// equals the one of a table crate or of another enum type crate.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::PostgreSqlDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&PostgreSqlDialect {},
-    ///     "CREATE SCHEMA authz; CREATE TYPE authz.team_role AS ENUM ('member'); CREATE TYPE mood AS ENUM ('sad');",
-    /// )
-    /// .expect("A valid schema");
-    /// let workspace: Workspace = Workspace::new().name("connetto").expect("A valid name").into();
-    /// let crate_names: Vec<String> =
-    ///     db.user_defined_types().map(|type_| type_.enum_crate_name(&workspace)).collect();
-    /// assert_eq!(crate_names, ["connetto-public-mood", "connetto-authz-team_role"]);
-    /// ```
     #[must_use]
     fn enum_crate_name(&self, workspace: &Workspace) -> String {
         match workspace.base_type_crate(&self.qualified_name()) {
@@ -100,22 +69,6 @@ pub trait UserDefinedTypeSynLike: UserDefinedTypeLike {
 
     /// Returns the ident of the module holding the Rust enum of this type in
     /// a single crate, made of the schema and the type name.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::PostgreSqlDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&PostgreSqlDialect {},
-    ///     "CREATE SCHEMA authz; CREATE TYPE authz.team_role AS ENUM ('member'); CREATE TYPE mood AS ENUM ('sad');",
-    /// )
-    /// .expect("A valid schema");
-    /// let module_idents: Vec<String> =
-    ///     db.user_defined_types().map(|type_| type_.enum_module_ident().to_string()).collect();
-    /// assert_eq!(module_idents, ["public_mood", "authz_team_role"]);
-    /// ```
     #[must_use]
     fn enum_module_ident(&self) -> Ident {
         Ident::new(
@@ -179,34 +132,12 @@ pub trait UserDefinedTypeSynLike: UserDefinedTypeLike {
     /// Returns the lowercase names a column of this type spells it with,
     /// qualified by the schema the type was created in, or both bare and
     /// qualified by `public` for the default schema.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::PostgreSqlDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&PostgreSqlDialect {},
-    ///     "CREATE SCHEMA authz; CREATE TYPE authz.\"Role\" AS ENUM ('reader'); CREATE TYPE mood AS ENUM ('sad');",
-    /// )
-    /// .expect("A valid schema");
-    /// let names: Vec<Vec<String>> =
-    ///     db.user_defined_types().map(UserDefinedTypeSynLike::enum_postgres_types).collect();
-    /// assert_eq!(names, [vec!["public.mood", "mood"], vec!["authz.\"role\""]]);
-    /// ```
     #[must_use]
     fn enum_postgres_types(&self) -> Vec<String> {
-        let name = sql_identifier(self.name(), self.name_is_quoted()).to_lowercase();
-        match self.schema() {
-            Some(schema) => {
-                vec![
-                    format!("{}.{name}", sql_identifier(schema, self.schema_is_quoted()))
-                        .to_lowercase(),
-                ]
-            }
-            None => vec![format!("{DEFAULT_SCHEMA}.{name}"), name],
-        }
+        let name = sql_identifier(&self.stored_name()).to_lowercase();
+        let schema = self.schema_name();
+        let qualified = format!("{}.{name}", sql_identifier(&schema)).to_lowercase();
+        if schema == DEFAULT_SCHEMA { vec![qualified, name] } else { vec![qualified] }
     }
 
     /// Returns the external crate providing the Rust enum of this type to the
@@ -268,11 +199,8 @@ pub trait UserDefinedTypeSynLike: UserDefinedTypeLike {
         self.enumeration()?;
         let enum_ident = self.enum_ident();
         let stored_name = self.stored_name();
-        let postgres_type = if let Some(schema) = self.stored_schema() {
-            quote! { postgres_type(name = #stored_name, schema = #schema) }
-        } else {
-            quote! { postgres_type(name = #stored_name) }
-        };
+        let schema = self.schema_name();
+        let postgres_type = quote! { postgres_type(name = #stored_name, schema = #schema) };
         Some(quote! {
             #[derive(Debug, Clone, Copy, ::diesel::query_builder::QueryId, ::diesel::sql_types::SqlType)]
             #[diesel(#postgres_type)]

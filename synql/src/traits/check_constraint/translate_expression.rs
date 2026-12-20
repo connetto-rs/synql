@@ -1474,6 +1474,9 @@ where
                         None => self.operand(inner, type_hint),
                     };
                 }
+                if let Expr::Value(ValueWithSpan { value: Value::Null, .. }) = unnest(inner) {
+                    return self.operand(inner, type_hint);
+                }
                 self.cast(expr, inner, data_type, type_hint)
             }
             Expr::Cast { .. } => Err(self.unsupported(UnsupportedCheck::Cast(expr.to_string()))),

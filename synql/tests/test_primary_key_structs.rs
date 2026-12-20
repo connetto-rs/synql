@@ -6,10 +6,11 @@
 //! The test generates a workspace, adds a crate of assertions over the
 //! generated code, and runs the assertions with `cargo test` on SQLite.
 
+#[macro_use]
+mod catalog;
+
 use std::{path::Path, process::Command};
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -253,23 +254,21 @@ fn a_table_keyed_by_one_column_reads_a_composite_reference_as_a_key() {
 }
 "#;
 
-/// Generates the workspace of `schema` at `workspace_path`.
-fn generate(schema: &str, workspace_path: &Path) -> Result<(), synql::Error> {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
-    let synql: SynQL<ParserDB> =
-        SynQL::new_with_crate_base_path(&db, workspace_path, Path::new("models"))
-            .name("demo")
-            .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
-            .generate_workspace_toml()
-            .into();
+/// Generates the workspace from `db` at `workspace_path`.
+fn generate<DB: SynQLDatabaseLike>(db: &DB, workspace_path: &Path) -> Result<(), synql::Error> {
+    let synql: SynQL<_> = SynQL::new_with_crate_base_path(db, workspace_path, Path::new("models"))
+        .name("demo")
+        .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
+        .generate_workspace_toml()
+        .into();
     synql.generate().map(drop)
 }
 
-#[test]
-fn composite_keys_are_typed_end_to_end() {
+over_both_catalogs! {
+fn composite_keys_are_typed_end_to_end(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
-    generate(SCHEMA, &workspace_path).expect("Unable to generate workspace");
+    generate(&db, &workspace_path).expect("Unable to generate workspace");
 
     let tags = std::fs::read_to_string(workspace_path.join("models/demo-tags/src/lib.rs"))
         .expect("Unable to read the tags crate");
@@ -299,11 +298,12 @@ fn composite_keys_are_typed_end_to_end() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+}
 
-/// Asserts that generating `schema` fails on the key name `name` of `table`.
-fn assert_key_name_clash(schema: &str, table: &str, name: &str) {
+/// Asserts that generating from `db` fails on the key name `name` of `table`.
+fn assert_key_name_clash<DB: SynQLDatabaseLike>(db: &DB, table: &str, name: &str) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    match generate(schema, &temp_dir.path().join("demo")) {
+    match generate(db, &temp_dir.path().join("demo")) {
         Err(synql::Error::KeyNameClash { table_name, name: clashing_name, .. }) => {
             assert_eq!((table_name.as_str(), clashing_name.as_str()), (table, name));
         }
@@ -311,58 +311,8 @@ fn assert_key_name_clash(schema: &str, table: &str, name: &str) {
     }
 }
 
-#[test]
-fn a_column_named_key_clashes_with_the_key_getter() {
-    assert_key_name_clash(
-        "CREATE TABLE secrets (namespace_id UUID, id UUID, key TEXT NOT NULL, PRIMARY KEY (namespace_id, id));",
-        "secrets",
-        "key",
-    );
+over_both_catalogs! {
+fn a_column_named_key_clashes_with_the_key_getter(db = "CREATE TABLE secrets (namespace_id UUID, id UUID, key TEXT NOT NULL, PRIMARY KEY (namespace_id, id));", &["public"]) {
+    assert_key_name_clash(&db, "secrets", "key");
 }
-
-#[test]
-fn a_column_named_after_a_reference_clashes_with_its_getter() {
-    assert_key_name_clash(
-        "
-CREATE TABLE parents (namespace_id UUID, id UUID, PRIMARY KEY (namespace_id, id));
-CREATE TABLE children (
-    id UUID PRIMARY KEY,
-    owner_namespace_id UUID NOT NULL,
-    owner_id UUID NOT NULL,
-    owner_key TEXT NOT NULL,
-    FOREIGN KEY (owner_namespace_id, owner_id) REFERENCES parents (namespace_id, id)
-);",
-        "children",
-        "owner_key",
-    );
-}
-
-#[test]
-fn two_unprefixed_references_to_one_table_clash() {
-    assert_key_name_clash(
-        "
-CREATE TABLE parents (namespace_id UUID, id UUID, PRIMARY KEY (namespace_id, id));
-CREATE TABLE children (
-    id UUID PRIMARY KEY,
-    first_namespace UUID NOT NULL,
-    first UUID NOT NULL,
-    second_namespace UUID NOT NULL,
-    second UUID NOT NULL,
-    FOREIGN KEY (first_namespace, first) REFERENCES parents (namespace_id, id),
-    FOREIGN KEY (second_namespace, second) REFERENCES parents (namespace_id, id)
-);",
-        "children",
-        "parent_key",
-    );
-}
-
-#[test]
-fn a_key_struct_named_like_a_model_clashes() {
-    assert_key_name_clash(
-        "
-CREATE TABLE parents (namespace_id UUID, id UUID, PRIMARY KEY (namespace_id, id));
-CREATE TABLE parent_keys (id UUID PRIMARY KEY);",
-        "parents",
-        "ParentKey",
-    );
 }

@@ -8,10 +8,11 @@
 //! The test generates a workspace, adds a crate of assertions over the
 //! generated builders, and runs the assertions with `cargo test`.
 
+#[macro_use]
+mod catalog;
+
 use std::process::Command;
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -97,13 +98,12 @@ fn the_current_date_and_time_of_day_fill_their_columns() {
 }
 "#;
 
-#[test]
-fn test_current_time_defaults() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn test_current_time_defaults(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_current_time");
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("synql-current-time")
         .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
         .generate_workspace_toml()
@@ -133,4 +133,5 @@ fn test_current_time_defaults() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
 }

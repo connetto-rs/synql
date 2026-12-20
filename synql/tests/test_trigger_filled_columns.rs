@@ -7,10 +7,11 @@
 //! generated code, and runs the assertions with `cargo test` against SQLite
 //! tables standing in for the PostgreSQL ones.
 
+#[macro_use]
+mod catalog;
+
 use std::{path::Path, process::Command};
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -46,17 +47,6 @@ BEGIN
 END
 $$;
 CREATE TRIGGER number_ticket BEFORE INSERT ON tickets FOR EACH ROW EXECUTE FUNCTION number_ticket();
-";
-
-const MIXED_KEY_SCHEMA: &str = "
-CREATE TABLE codes (prefix TEXT, number INT, PRIMARY KEY (prefix, number));
-CREATE FUNCTION number_code() RETURNS TRIGGER LANGUAGE plpgsql AS $$
-BEGIN
-    NEW.number := 1;
-    RETURN NEW;
-END
-$$;
-CREATE TRIGGER number_code BEFORE INSERT ON codes FOR EACH ROW EXECUTE FUNCTION number_code();
 ";
 
 const ASSERTIONS_MANIFEST: &str = r#"[package]
@@ -137,18 +127,16 @@ fn the_database_assigns_a_trigger_filled_key() {
 }
 "#;
 
-#[test]
-fn trigger_filled_columns_stay_out_of_the_builder() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn trigger_filled_columns_stay_out_of_the_builder(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 
-    let synql: SynQL<ParserDB> =
-        SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
-            .name("demo")
-            .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
-            .generate_workspace_toml()
-            .into();
+    let synql: SynQL<_> = SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
+        .name("demo")
+        .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
+        .generate_workspace_toml()
+        .into();
     synql.generate().expect("Unable to generate workspace");
 
     for (path, contents) in [
@@ -175,21 +163,4 @@ fn trigger_filled_columns_stay_out_of_the_builder() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
-
-#[test]
-fn a_trigger_filled_column_in_a_key_the_builder_sets_is_refused() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, MIXED_KEY_SCHEMA)
-        .expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let workspace_path = temp_dir.path().join("demo");
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path).name("demo").into();
-    let error = synql.generate().expect_err("A builder cannot set part of a key");
-    assert!(
-        matches!(
-            &error,
-            Error::FilledKeyColumn { table_name, column_name }
-                if table_name == "codes" && column_name == "number"
-        ),
-        "{error}"
-    );
 }

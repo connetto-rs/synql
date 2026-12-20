@@ -33,37 +33,34 @@ SynQL is versatile and powers different types of schema generation:
   - **Example**: [asset-procedure-schema](https://github.com/earth-metabolome-initiative/asset-procedure-schema)
   - This project uses SynQL to define a shared generated workspace of models that can be reused across multiple different projects.
 
-## Generating from SQL Documents
+## Generating from a Schema
 
-This example shows how to parse SQL files directly (using `ParserDB` from `sql-traits`) to generate strongly typed Rust structs.
+SynQL generates from any catalog implementing `DatabaseLike` from `sql-traits`, such as a `ParserDB` parsed from SQL text or the catalog `pg_diesel` reads from a PostgreSQL database. This example generates the same workspace from both, the second read from a database leased from `pg_diesel`'s test cluster pool.
 
 ```rust
-use std::fs::File;
-use std::io::Write;
-use tempfile::tempdir;
+use pg_diesel::test_support::Pool;
 use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::GenericDialect;
+use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
-// Setup a temporary directory with a SQL file
-let dir = tempdir().unwrap();
-let file_path = dir.path().join("model.sql");
-let mut file = File::create(&file_path).unwrap();
-writeln!(file, "CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT);").unwrap();
+const SCHEMA: &str = "CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT);";
 
-// Read the SQL content from the file
-let sql = std::fs::read_to_string(&file_path).expect("Failed to read SQL file");
+fn generate<DB: SynQLDatabaseLike>(catalog: &DB) -> Result<(), Box<dyn std::error::Error>> {
+    let output_dir = tempfile::tempdir()?;
+    let synql: SynQL<DB> = SynQL::new(catalog, output_dir.path())
+        .name("document_schema")
+        .generate_workspace_toml()
+        .into();
+    synql.generate()?;
+    Ok(())
+}
 
-// Parse the SQL string
-let db = ParserDB::parse(&GenericDialect {}, &sql).expect("Failed to parse database schema");
+generate(&ParserDB::parse(&PostgreSqlDialect {}, SCHEMA)?)?;
 
-// Generate to a temporary output path
-let output_dir = tempdir().unwrap();
-
-let synql: SynQL<ParserDB> = SynQL::new(&db, output_dir.path())
- .name("document_schema")
- .generate_workspace_toml()
- .into();
- 
-synql.generate().expect("Unable to generate workspace");
+let pool = Pool::from_env(std::env::temp_dir())?;
+let lease = pool.lease()?;
+let database = lease.create_database()?;
+database.apply(SCHEMA)?;
+generate(&database.read(["public"])?)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```

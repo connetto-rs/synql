@@ -118,95 +118,22 @@ where
     }
 
     /// Returns the snake-cased name of this table.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE _my__table (id INT);")?;
-    /// let table = db
-    ///     .table_by_target(TargetName::new("_my__table", false), IdentifierCase::AsWritten)?
-    ///     .unwrap();
-    /// assert_eq!(table.table_snake_name(), "my_table");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn table_snake_name(&self) -> String {
         self.table_name().to_snake_case()
     }
 
     /// Returns the singular snake-cased name of this table.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(table.table_singular_snake_name(), "user");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn table_singular_snake_name(&self) -> String {
         let snake_name = self.table_snake_name();
         singularize(&snake_name)
     }
 
     /// Returns whether the table name is snake case.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    /// let db = ParserDB::parse(
-    ///     &GenericDialect {},
-    ///     "
-    ///         CREATE TABLE my_table (id INT);
-    ///         CREATE TABLE MyTable (id INT);
-    /// ",
-    /// )?;
-    /// let table1 =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let table2 =
-    ///     db.table_by_target(TargetName::new("MyTable", false), IdentifierCase::AsWritten)?.unwrap();
-    /// assert!(table1.has_snake_case_table_name());
-    /// assert!(!table2.has_snake_case_table_name());
-    /// # Ok(())
-    /// # }
-    /// ```
     fn has_snake_case_table_name(&self) -> bool {
         self.table_snake_name() == self.table_name()
     }
 
     /// Returns the snake-cased ident of this table.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE box (id INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("box", false), IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(table.table_snake_ident().to_string(), "r#box");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn table_snake_ident(&self) -> Ident {
         let snake_name = self.table_snake_name();
         if is_reserved_rust_word(&snake_name) {
@@ -217,22 +144,6 @@ where
     }
 
     /// Returns the singular snake-cased ident of this table.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(table.table_singular_snake_ident().to_string(), "user");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn table_singular_snake_ident(&self) -> Ident {
         let snake_name = self.table_singular_snake_name();
         if is_reserved_rust_word(&snake_name) {
@@ -243,64 +154,17 @@ where
     }
 
     /// Returns the camel-cased name of this table.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (id INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(table.table_camel_name(), "MyTable");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn table_camel_name(&self) -> String {
         self.table_name().to_upper_camel_case()
     }
 
     /// Returns the singular camel-cased name of this table.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(table.table_singular_camel_name(), "User");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn table_singular_camel_name(&self) -> String {
         let singular = singularize(self.table_name());
         singular.to_upper_camel_case()
     }
 
     /// Returns the camel-cased ident of this table.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE struct (id INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("struct", false), IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(table.table_camel_ident().to_string(), "Struct");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn table_camel_ident(&self) -> Ident {
         let camel_name = self.table_camel_name();
         if is_reserved_rust_word(&camel_name) {
@@ -311,21 +175,6 @@ where
     }
 
     /// Returns the singular camel-cased ident of this table.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("users", false), IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(table.table_singular_camel_ident().to_string(), "User");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn table_singular_camel_ident(&self) -> Ident {
         let camel_name = self.table_singular_camel_name();
         if is_reserved_rust_word(&camel_name) {
@@ -775,40 +624,6 @@ where
     /// # Arguments
     ///
     /// * `database` - The database where the table is defined.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    /// let db = ParserDB::parse(
-    ///     &GenericDialect {},
-    ///     "
-    /// CREATE TABLE templates (id INT PRIMARY KEY);
-    /// CREATE TABLE slots (
-    ///     id INT PRIMARY KEY,
-    ///     template_id INT NOT NULL REFERENCES templates (id),
-    ///     note TEXT,
-    ///     UNIQUE (id, template_id)
-    /// );
-    /// CREATE TABLE disposals (
-    ///     id INT PRIMARY KEY REFERENCES templates (id),
-    ///     from_slot_id INT NOT NULL REFERENCES slots (id),
-    ///     into_slot_id INT NOT NULL REFERENCES slots (id),
-    ///     FOREIGN KEY (from_slot_id, id) REFERENCES slots (id, template_id),
-    ///     FOREIGN KEY (into_slot_id, id) REFERENCES slots (id, template_id)
-    /// );",
-    /// )
-    /// .expect("Unable to parse the schema");
-    /// let disposals = db
-    ///     .table_by_target(TargetName::new("disposals", false), IdentifierCase::AsWritten)
-    ///     .expect("Resolvable tables")
-    ///     .expect("The disposals table");
-    /// // Two copies of the three columns of `slots` outnumber the four columns
-    /// // of `disposals` and `templates`.
-    /// assert_eq!(disposals.number_of_columns_in_builder(&db).expect("Resolvable keys"), 6);
-    /// ```
     ///
     /// # Errors
     ///

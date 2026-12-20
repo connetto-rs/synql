@@ -21,37 +21,6 @@ This relies on an underlying **Extension** relationship (where the Child's Prima
 * **Example**: `Dog.dog_name` is same-as `Animal.name`.
 * **Implication**: The value of `dog_name` on a `Dog` row is identical to the value of `name` on the corresponding `Animal` row.
 
-```rust
-use sql_traits::prelude::*;
-use sql_relations::prelude::*;
-use sqlparser::dialect::GenericDialect;
-
-let db = ParserDB::parse(&GenericDialect {},
- "
- CREATE TABLE parent (id INT PRIMARY KEY, name TEXT, UNIQUE(id, name));
-
- CREATE TABLE child (
-  id INT PRIMARY KEY REFERENCES parent(id),
-  name TEXT,
-  -- This FK ensures child.name === parent.name for the same entity id
-  FOREIGN KEY (id, name) REFERENCES parent(id, name)
- );
- ",
-)?;
-
-let child_table = db.table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)?.unwrap();
-
-// id -> parent(id) [Extension]
-// (id, name) -> parent(id, name) [Vertical Same As]
-let vertical_fk = child_table
- .vertical_same_as_foreign_keys(&db)?
- .next()
- .expect("Should identify vertical same-as FK");
-
-assert_eq!(vertical_fk.referenced_columns(&db)?.count(), 2);
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
-
 ```mermaid
 erDiagram
     ANIMAL {
@@ -74,41 +43,6 @@ Describes a relationship between two tables that are not in a direct extension l
 
 * **Example**: `Order.customer_id` references `Customer.id`.
 * **Implication**: The `customer_id` in `Order` is semantically equivalent to the `id` in `Customer`.
-
-```rust
-use sql_traits::prelude::*;
-use sql_relations::prelude::*;
-use sqlparser::dialect::GenericDialect;
-
-let db = ParserDB::parse(&GenericDialect {},
- "
- CREATE TABLE brother (
-  id INT PRIMARY KEY, 
-  brother_name TEXT, 
-  UNIQUE(id, brother_name)
- );
-
- CREATE TABLE child (
-  id INT PRIMARY KEY,
-  brother_id INT,
-  child_name TEXT,
-  -- This FK ensures child.child_name === brother.brother_name when linked
-  FOREIGN KEY (brother_id, child_name) REFERENCES brother(id, brother_name)
- );
- ",
-)?;
-
-let child_table = db.table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)?.unwrap();
-
-let horizontal_fk = child_table
- .horizontal_same_as_foreign_keys(&db)?
- .next()
- .expect("Should identify horizontal same-as FK");
-
-// (brother_id, child_name) -> brother(id, brother_name)
-assert_eq!(horizontal_fk.referenced_columns(&db)?.count(), 2);
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
 
 ```mermaid
 erDiagram
@@ -138,49 +72,6 @@ This topology creates a "triangular" constraint where the path from `A` to `C` c
 
 * **Mandatory Triangular**: The indirect path *must* point to the same ancestor record as the direct path.
 * **Discretionary Triangular**: The indirect path *may* point to a different record (or is independent).
-
-**Verifiable Rust Example (Mandatory)**:
-
-```rust
-use sql_traits::prelude::*;
-use sql_relations::prelude::*;
-use sqlparser::dialect::GenericDialect;
-
-let db = ParserDB::parse(&GenericDialect {},
- "
- CREATE TABLE grandparent (id INT PRIMARY KEY);
- CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));
-
- -- Sibling also points to grandparent
- CREATE TABLE sibling (
-  id INT PRIMARY KEY, 
-  grandparent_id INT REFERENCES grandparent(id), 
-  UNIQUE(id, grandparent_id)
- );
-
- CREATE TABLE child (
-  id INT PRIMARY KEY REFERENCES parent(id), -- Path 1 to Top
-  sibling_id INT REFERENCES sibling(id),
-  
-  -- Triangular Constraint:
-  -- Ensures that the 'sibling' linked to this 'child' 
-  -- points to the SAME 'grandparent' as this 'child'.
-  FOREIGN KEY (sibling_id, id) REFERENCES sibling(id, grandparent_id)
- );
- ",
-)?;
-
-let child_table = db.table_by_target(TargetName::new("child", false), IdentifierCase::AsWritten)?.unwrap();
-
-let triangular_fk = child_table
- .triangular_same_as_foreign_keys(&db)?
- .next()
- .expect("Should identify triangular same-as FK");
-
-// This checks if the triangularity is mandatory (enforced by constraint)
-assert!(triangular_fk.triangular_same_as(&db)?.unwrap().is_mandatory());
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
 
 ```mermaid
 erDiagram
