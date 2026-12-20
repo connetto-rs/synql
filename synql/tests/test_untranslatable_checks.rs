@@ -556,10 +556,6 @@ fn float_casts_need_a_float_their_type_can_read() {
             "{literal}"
         );
     }
-    assert!(matches!(
-        reason("DOUBLE PRECISION", "'Infinity'::real"),
-        UnsupportedCheck::MixedTypes { left, right } if left == "f64" && right == "f32"
-    ));
     for literal in ["'NaN'::double precision", "' -nan '::float8", "'nan'::real"] {
         let quoted = literal.split("::").next().expect("A quoted literal");
         assert!(

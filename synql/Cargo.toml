@@ -36,6 +36,7 @@ regex-syntax.workspace = true
 [dev-dependencies]
 tempfile = "3.6"
 insta = "1.46"
+pg_diesel = { git = "https://github.com/connetto-rs/pg_diesel", branch = "main", default-features = false, features = ["postgres-18", "test-support"] }
 
 [lints]
 workspace = true

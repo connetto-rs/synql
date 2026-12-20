@@ -25,10 +25,11 @@ serde = { version = "1.0", features = ["derive"] }
 toml = "1.2"
 toml_edit = "0.25"
 
-# sql-traits requires sqlparser from crates.io and patches it in its own root,
-# which Cargo does not propagate. Repeating the patch here keeps one sqlparser.
+# sql-traits and pg_diesel patch sqlparser and diesel to main only in their
+# own roots, which Cargo does not propagate.
 [patch.crates-io]
 sqlparser = { git = "https://github.com/apache/datafusion-sqlparser-rs", branch = "main" }
+diesel = { git = "https://github.com/diesel-rs/diesel", branch = "main" }
 
 [workspace.lints.rust]
 missing_docs = "forbid"

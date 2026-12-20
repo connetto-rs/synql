@@ -3,10 +3,12 @@
 //!
 //! The test generates a workspace, adds a crate of validation functions and a
 //! crate of assertions over the generated validation code, and runs the
-//! assertions with `cargo test`.
+//! assertions with `cargo test`, once from the schema as written and once from
+//! the schema as PostgreSQL 18 prints it back through `pg_diesel`.
 
-use std::process::Command;
+use std::{path::PathBuf, process::Command};
 
+use pg_diesel::test_support::Pool;
 use sql_traits::prelude::ParserDB;
 use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
@@ -164,7 +166,7 @@ CREATE TABLE tiers (
 );
 CREATE TABLE stamps (
     id INT PRIMARY KEY,
-    verbose TIMESTAMPTZ NOT NULL CHECK (verbose <= now() + INTERVAL '5 minutes'),
+    spelled TIMESTAMPTZ NOT NULL CHECK (spelled <= now() + INTERVAL '5 minutes'),
     glued TIMESTAMPTZ NOT NULL CHECK (glued <= now() + interval '5min'),
     shouted TIMESTAMPTZ NOT NULL CHECK (shouted <= NOW() + INTERVAL '+5 MINUTES'),
     seconds TIMESTAMPTZ NOT NULL CHECK (seconds <= now() + INTERVAL '@ 300 secs'),
@@ -307,7 +309,7 @@ CREATE TABLE similars (
     unescaped TEXT NOT NULL CHECK (unescaped NOT SIMILAR TO 'a\\%' ESCAPE ''),
     quoted TEXT NOT NULL CHECK (quoted SIMILAR TO 'a\\\"b\\\"c'),
     bracketed TEXT NOT NULL CHECK (bracketed SIMILAR TO '[^]%]\\[x'),
-    trailing TEXT NOT NULL CHECK (trailing SIMILAR TO 'ab\\'),
+    dangling TEXT NOT NULL CHECK (dangling SIMILAR TO 'ab\\'),
     accented TEXT NOT NULL CHECK (accented SIMILAR TO 'é_x' ESCAPE 'é'),
     classed TEXT NOT NULL CHECK (classed SIMILAR TO '[[:digit:]\\]+' ESCAPE '#')
 );
@@ -369,6 +371,23 @@ CREATE TABLE payloads (
     content TEXT,
     CHECK (kind <> 'json' OR content IS JSON),
     CHECK (kind <> 'raw' OR (NOT (content IS JSON) AND length(content) > 2))
+);
+CREATE TABLE handles (
+    id INT PRIMARY KEY,
+    kind VARCHAR NOT NULL CHECK (kind IN ('a', 'b')),
+    other VARCHAR(10) CHECK (other NOT IN ('x', 'y')),
+    handle VARCHAR(20) NOT NULL
+        CHECK (handle <> '')
+        CHECK (length(handle) <= 5)
+        CHECK (handle NOT LIKE 'x%')
+        CHECK (handle NOT ILIKE '%Z'),
+    prefixed VARCHAR CHECK (prefixed LIKE 'p%'),
+    slug VARCHAR CHECK (slug ~ '^[a-z]+$'),
+    code VARCHAR NOT NULL CHECK (code SIMILAR TO '[A-Z]+'),
+    label VARCHAR CHECK (label = lower(label)),
+    mixed VARCHAR CHECK (mixed IN ('a', label)),
+    weight DOUBLE PRECISION NOT NULL CHECK (weight > 0.5),
+    stamped TIMESTAMPTZ NOT NULL CHECK (stamped <= NOW())
 );
 ";
 
@@ -485,6 +504,7 @@ synql-check-translation-payloads.workspace = true
 synql-check-translation-conversions.workspace = true
 synql-check-translation-bounds.workspace = true
 synql-check-translation-flagged_bounds.workspace = true
+synql-check-translation-handles.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 serde_json.workspace = true
@@ -1005,8 +1025,8 @@ fn similar_to_matches_as_postgresql_matches_its_regular_expression() {
     let bracketed = |value: &str| {
         <Similars as ValidateColumn<similars::bracketed>>::validate_column(&value.to_owned())
     };
-    let trailing = |value: &str| {
-        <Similars as ValidateColumn<similars::trailing>>::validate_column(&value.to_owned())
+    let dangling = |value: &str| {
+        <Similars as ValidateColumn<similars::dangling>>::validate_column(&value.to_owned())
     };
     let accented = |value: &str| {
         <Similars as ValidateColumn<similars::accented>>::validate_column(&value.to_owned())
@@ -1049,8 +1069,8 @@ fn similar_to_matches_as_postgresql_matches_its_regular_expression() {
     assert!(is_check_violation(bracketed("][x")));
     assert!(is_check_violation(bracketed("a\\[x")));
 
-    assert!(trailing("ab").is_ok());
-    assert!(is_check_violation(trailing("ab\\")));
+    assert!(dangling("ab").is_ok());
+    assert!(is_check_violation(dangling("ab\\")));
 
     assert!(accented("_x").is_ok());
     assert!(is_check_violation(accented("ax")));
@@ -1308,7 +1328,7 @@ fn now_shifts_by_every_spelling_of_five_minutes() {
         )*};
     }
     assert_five_minutes!(
-        verbose, glued, shouted, seconds, clock, short_clock, mixed, ago, millis, micros, fraction
+        spelled, glued, shouted, seconds, clock, short_clock, mixed, ago, millis, micros, fraction
     );
 }
 
@@ -1756,11 +1776,87 @@ fn float_casts_to_integers_in_tested_calls_with_a_null_argument_still_refuse_val
     assert!(is_check_violation(validate(2.6, Some(2))));
     assert!(is_function_rejection(validate(1e10, None)));
 }
-"##;
 
 #[test]
-fn test_check_translation() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+fn varchar_checks_validate_as_text_checks() {
+    use synql_check_translation_handles::handles;
+    type Handles = <handles::table as TableExt>::NewValues;
+    let kind = |kind: &str| <Handles as ValidateColumn<handles::kind>>::validate_column(&kind.to_owned());
+    assert!(kind("a").is_ok());
+    assert!(is_check_violation(kind("c")));
+    let other = |other: &str| <Handles as ValidateColumn<handles::other>>::validate_column(&other.to_owned());
+    assert!(other("z").is_ok());
+    assert!(is_check_violation(other("y")));
+    let handle = |handle: &str| <Handles as ValidateColumn<handles::handle>>::validate_column(&handle.to_owned());
+    assert!(handle("hey").is_ok());
+    assert!(matches!(
+        handle(""),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustNotBeEmpty(..))
+    ));
+    assert!(matches!(
+        handle("hello!"),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustNotExceedMaxLength(..))
+    ));
+    assert!(is_check_violation(handle("xyz")));
+    assert!(is_check_violation(handle("haz")));
+    let prefixed =
+        |prefixed: &str| <Handles as ValidateColumn<handles::prefixed>>::validate_column(&prefixed.to_owned());
+    assert!(prefixed("pa").is_ok());
+    assert!(is_check_violation(prefixed("ap")));
+    let slug = |slug: &str| <Handles as ValidateColumn<handles::slug>>::validate_column(&slug.to_owned());
+    assert!(slug("abc").is_ok());
+    assert!(is_check_violation(slug("ab1")));
+    let code = |code: &str| <Handles as ValidateColumn<handles::code>>::validate_column(&code.to_owned());
+    assert!(code("AB").is_ok());
+    assert!(is_check_violation(code("Ab")));
+    let label = |label: &str| <Handles as ValidateColumn<handles::label>>::validate_column(&label.to_owned());
+    assert!(label("ab").is_ok());
+    assert!(is_check_violation(label("Ab")));
+    let weight = |weight: f64| <Handles as ValidateColumn<handles::weight>>::validate_column(&weight);
+    assert!(weight(0.75).is_ok());
+    assert!(matches!(
+        weight(0.5),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeStrictlyGreaterThanScalar(..))
+    ));
+    let stamped = |stamped: rosetta_utc::TimestampUTC| {
+        <Handles as ValidateColumn<handles::stamped>>::validate_column(&stamped)
+    };
+    assert!(stamped(shifted(-60)).is_ok());
+    assert!(matches!(
+        stamped(shifted(3_600)),
+        Err(error) if matches!(error.kind(), ValidationErrorKind::MustBeInThePast(..))
+    ));
+
+    let validate = |mixed: Option<&str>, label: Option<&str>| {
+        let mut values = handles::table::empty_new_values();
+        SetColumn::<handles::kind>::set_column(&mut values, "a".to_owned());
+        SetColumn::<handles::other>::set_column(&mut values, None::<String>);
+        SetColumn::<handles::handle>::set_column(&mut values, "h".to_owned());
+        SetColumn::<handles::prefixed>::set_column(&mut values, None::<String>);
+        SetColumn::<handles::slug>::set_column(&mut values, None::<String>);
+        SetColumn::<handles::code>::set_column(&mut values, "A".to_owned());
+        SetColumn::<handles::label>::set_column(&mut values, label.map(str::to_owned));
+        SetColumn::<handles::mixed>::set_column(&mut values, mixed.map(str::to_owned));
+        SetColumn::<handles::weight>::set_column(&mut values, 1.0);
+        SetColumn::<handles::stamped>::set_column(&mut values, shifted(-60));
+        ValidateRecord::<handles::table>::validate_record(&values)
+    };
+    assert!(validate(Some("a"), None).is_ok());
+    assert!(validate(Some("b"), Some("b")).is_ok());
+    assert!(validate(Some("b"), None).is_ok());
+    assert!(is_check_violation(validate(Some("b"), Some("c"))));
+}
+"##;
+
+/// The directory the generated workspaces build in, shared so the second
+/// workspace reuses the dependencies the first compiled.
+fn generated_target_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("check_translation")
+}
+
+/// Generates the workspace of `database` with the validation functions and
+/// the assertions, and runs the assertions.
+fn assert_generated_validation<DB: SynQLDatabaseLike>(database: &DB) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_check_translation");
 
@@ -1774,7 +1870,7 @@ fn test_check_translation() {
             ExternalFunction::new("is_ordered", syn::parse_quote!(::checks::is_ordered)),
         ])
         .into();
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<DB> = SynQL::new(database, &workspace_path)
         .name("synql-check-translation")
         .external_crate(checks)
         .member(TomlDependency::new("checks").path("checks").expect("A valid path"))
@@ -1799,6 +1895,7 @@ fn test_check_translation() {
     let output = Command::new("cargo")
         .args(["test", "-p", "assertions"])
         .env("RUSTFLAGS", "-D warnings")
+        .env("CARGO_TARGET_DIR", generated_target_dir())
         .current_dir(&workspace_path)
         .output()
         .expect("Unable to run cargo test");
@@ -1808,4 +1905,22 @@ fn test_check_translation() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn test_check_translation() {
+    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+    assert_generated_validation(&db);
+}
+
+#[test]
+fn checks_printed_by_postgresql_validate_as_written() {
+    let db = {
+        let pool = Pool::from_env(env!("CARGO_TARGET_TMPDIR")).expect("A test cluster pool");
+        let lease = pool.lease().expect("A leased test cluster");
+        let database = lease.create_database().expect("A test database");
+        database.apply(SCHEMA).expect("PostgreSQL applies the schema");
+        database.read(["public", "rules"]).expect("pg_diesel reads the schema")
+    };
+    assert_generated_validation(&db);
 }
