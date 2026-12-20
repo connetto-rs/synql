@@ -6,10 +6,11 @@
 //! The test generates a workspace, adds a crate of assertions over the
 //! generated code, and runs the assertions with `cargo test` on SQLite.
 
+#[macro_use]
+mod catalog;
+
 use std::{path::Path, process::Command};
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -161,19 +162,17 @@ fn the_retrieval_inserts_from_the_slot_its_asset_is_placed_into() {
 }
 "#;
 
-#[test]
-fn not_null_columns_keyed_to_a_nullable_satellite_column_mirror_it() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn not_null_columns_keyed_to_a_nullable_satellite_column_mirror_it(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 
-    let synql: SynQL<ParserDB> =
-        SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
-            .name("demo")
-            .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
-            .generate_workspace_toml()
-            .one_crate_per_table()
-            .into();
+    let synql: SynQL<_> = SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
+        .name("demo")
+        .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
+        .generate_workspace_toml()
+        .one_crate_per_table()
+        .into();
     synql.generate().expect("Unable to generate workspace");
 
     for (path, contents) in [
@@ -199,4 +198,5 @@ fn not_null_columns_keyed_to_a_nullable_satellite_column_mirror_it() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
 }

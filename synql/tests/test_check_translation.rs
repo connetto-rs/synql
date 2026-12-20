@@ -1,16 +1,11 @@
-//! Generated check constraints accept a row when the SQL expression is TRUE
-//! or NULL and reject it when it is FALSE, as PostgreSQL does.
-//!
-//! The test generates a workspace, adds a crate of validation functions and a
-//! crate of assertions over the generated validation code, and runs the
-//! assertions with `cargo test`, once from the schema as written and once from
-//! the schema as PostgreSQL 18 prints it back through `pg_diesel`.
+//! Generated validation accepts `TRUE` and `NULL` and rejects `FALSE` for
+//! schemas read through `ParserDB` and `pg_diesel`.
+
+#[macro_use]
+mod catalog;
 
 use std::{path::PathBuf, process::Command};
 
-use pg_diesel::test_support::Pool;
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -1848,15 +1843,13 @@ fn varchar_checks_validate_as_text_checks() {
 }
 "##;
 
-/// The directory the generated workspaces build in, shared so the second
-/// workspace reuses the dependencies the first compiled.
+/// Returns the build directory for the generated workspace.
 fn generated_target_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("check_translation")
 }
 
-/// Generates the workspace of `database` with the validation functions and
-/// the assertions, and runs the assertions.
-fn assert_generated_validation<DB: SynQLDatabaseLike>(database: &DB) {
+/// Generates the workspace and runs its validation assertions.
+fn assert_generated_validation<Database: SynQLDatabaseLike>(database: &Database) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_check_translation");
 
@@ -1870,7 +1863,7 @@ fn assert_generated_validation<DB: SynQLDatabaseLike>(database: &DB) {
             ExternalFunction::new("is_ordered", syn::parse_quote!(::checks::is_ordered)),
         ])
         .into();
-    let synql: SynQL<DB> = SynQL::new(database, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(database, &workspace_path)
         .name("synql-check-translation")
         .external_crate(checks)
         .member(TomlDependency::new("checks").path("checks").expect("A valid path"))
@@ -1907,20 +1900,8 @@ fn assert_generated_validation<DB: SynQLDatabaseLike>(database: &DB) {
     );
 }
 
-#[test]
-fn test_check_translation() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn checks_printed_by_postgresql_validate_as_written(db = SCHEMA, &["public", "rules"]) {
     assert_generated_validation(&db);
 }
-
-#[test]
-fn checks_printed_by_postgresql_validate_as_written() {
-    let db = {
-        let pool = Pool::from_env(env!("CARGO_TARGET_TMPDIR")).expect("A test cluster pool");
-        let lease = pool.lease().expect("A leased test cluster");
-        let database = lease.create_database().expect("A test database");
-        database.apply(SCHEMA).expect("PostgreSQL applies the schema");
-        database.read(["public", "rules"]).expect("pg_diesel reads the schema")
-    };
-    assert_generated_validation(&db);
 }

@@ -8,14 +8,15 @@
 //! requires, and runs the assertions with `cargo test` on SQLite. The check
 //! on the team name makes the workspace depend on `validation-errors`.
 
+#[macro_use]
+mod catalog;
+
 #[expect(dead_code, reason = "this test lists no crate directories")]
 mod common;
 
 use std::path::Path;
 
 use common::run;
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -133,19 +134,17 @@ fn required_version(workspace_path: &Path, dependency: &str) -> String {
         .to_owned()
 }
 
-#[test]
-fn a_column_shared_by_both_parents_of_a_diamond_inserts_at_the_required_versions() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn a_column_shared_by_both_parents_of_a_diamond_inserts_at_the_required_versions(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 
-    let synql: SynQL<ParserDB> =
-        SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
-            .name("demo")
-            .one_crate_per_table()
-            .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
-            .generate_workspace_toml()
-            .into();
+    let synql: SynQL<_> = SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
+        .name("demo")
+        .one_crate_per_table()
+        .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
+        .generate_workspace_toml()
+        .into();
     synql.generate().expect("Unable to generate workspace");
 
     for (path, contents) in [
@@ -169,4 +168,5 @@ fn a_column_shared_by_both_parents_of_a_diamond_inserts_at_the_required_versions
         run("cargo", &["update", "-p", dependency, "--precise", &version], &workspace_path);
     }
     run("cargo", &["test", "-p", "assertions"], &workspace_path);
+}
 }

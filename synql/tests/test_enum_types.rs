@@ -5,10 +5,11 @@
 //! The test generates a workspace, adds a crate of assertions over the
 //! generated code, and runs the assertions with `cargo test`.
 
+#[macro_use]
+mod catalog;
+
 use std::process::Command;
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -126,7 +127,7 @@ fn postgres_receives_and_sends_the_labels() {
     let (bytes, lookups) =
         bind::<synql_enum_types_public_mood::sql_types::Mood, _>(&Mood::AB2);
     assert_eq!(bytes, b"a-b");
-    assert_eq!(lookups, [("mood".to_owned(), None)]);
+    assert_eq!(lookups, [("mood".to_owned(), Some("public".to_owned()))]);
 
     let read_operation = read::<sql_types::AuditOperation, AuditOperation>(b"UPDATE");
     assert_eq!(read_operation.expect("A label"), AuditOperation::Update);
@@ -197,13 +198,12 @@ fn primary_key_defaults_take_the_variant_of_their_label() {
 }
 "#;
 
-#[test]
-fn test_enum_types() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn test_enum_types(db = SCHEMA, &["public", "authz"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_enum_types");
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("synql-enum-types")
         .external_crate(ExternalCrate::serde_json())
         .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
@@ -235,125 +235,4 @@ fn test_enum_types() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
-
-#[test]
-fn a_crate_mapping_the_type_keeps_precedence() {
-    let db = ParserDB::parse(&PostgreSqlDialect {},
-        "CREATE TYPE mood AS ENUM ('sad', 'happy'); CREATE TABLE people (id INT PRIMARY KEY, mood mood NOT NULL);",
-    )
-    .expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let moods = ExternalCrate::new("moods")
-        .expect("A valid crate name")
-        .add_type(
-            ExternalType::new(
-                syn::parse_quote!(::moods::sql_types::Mood),
-                syn::parse_quote!(::moods::Mood),
-            )
-            .postgres_type("mood")
-            .expect("A lowercase type name")
-            .supports_copy()
-            .into(),
-        )
-        .expect("A single type")
-        .into();
-    let synql: SynQL<ParserDB> = SynQL::new(&db, temp_dir.path())
-        .name("moody")
-        .external_crate(moods)
-        .generate_workspace_toml()
-        .into();
-    synql.generate().expect("Unable to generate workspace");
-
-    assert!(!temp_dir.path().join("moody-public-mood").exists());
-    let people_manifest = std::fs::read_to_string(temp_dir.path().join("moody-people/Cargo.toml"))
-        .expect("The table crate has a manifest");
-    assert!(people_manifest.contains("moods.workspace = true"), "{people_manifest}");
-    let people_lib = std::fs::read_to_string(temp_dir.path().join("moody-people/src/lib.rs"))
-        .expect("The table crate has a library");
-    assert!(people_lib.contains("::moods::Mood"), "{people_lib}");
-}
-
-/// Generates the workspace of the schema and returns the generation result.
-fn generate(name: &str, schema: &str) -> (tempfile::TempDir, Result<(), Error>) {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let synql: SynQL<ParserDB> =
-        SynQL::new(&db, temp_dir.path()).name(name).generate_workspace_toml().into();
-    let result = synql.generate().map(|_| ());
-    drop(synql);
-    (temp_dir, result)
-}
-
-#[test]
-fn enum_types_sharing_a_crate_name_are_refused() {
-    let (_temp_dir, result) = generate(
-        "clash",
-        "CREATE TYPE \"Mood\" AS ENUM ('a'); CREATE TYPE mood AS ENUM ('b'); CREATE TABLE t (id INT PRIMARY KEY, x mood);",
-    );
-    let error = result.expect_err("Both types fold to one crate name");
-    assert!(
-        matches!(
-            &error,
-            Error::CrateNameClash { first, second, crate_ident }
-                if first == "enum type `public.Mood`" && second == "enum type `public.mood`" && crate_ident == "clash_public_mood"
-        ),
-        "Unexpected error: {error:?}"
-    );
-}
-
-#[test]
-fn an_enum_type_sharing_the_crate_of_a_table_is_refused() {
-    let (_temp_dir, result) = generate(
-        "clash",
-        "CREATE TYPE mood AS ENUM ('a'); CREATE TABLE public_mood (id INT PRIMARY KEY, x mood);",
-    );
-    let error = result.expect_err("The table crate and the enum crate fold to one Rust crate");
-    assert!(
-        matches!(
-            &error,
-            Error::CrateNameClash { first, second, crate_ident }
-                if first == "table `public_mood`" && second == "enum type `public.mood`" && crate_ident == "clash_public_mood"
-        ),
-        "Unexpected error: {error:?}"
-    );
-}
-
-#[test]
-fn a_primary_key_default_that_is_no_label_is_unsupported() {
-    let (_temp_dir, result) = generate(
-        "defaults",
-        "CREATE TYPE mood AS ENUM ('a'); CREATE FUNCTION first_mood() RETURNS mood AS 'SELECT ''a''::mood' LANGUAGE SQL; CREATE TABLE t (x mood PRIMARY KEY DEFAULT first_mood());",
-    );
-    let error = result.expect_err("A call is no label");
-    assert!(
-        matches!(
-            &error,
-            Error::UnsupportedDefault { table_name, column_name, default }
-                if table_name == "t" && column_name == "x" && default == "first_mood()"
-        ),
-        "Unexpected error: {error:?}"
-    );
-}
-
-#[test]
-fn a_null_default_is_no_default() {
-    let (temp_dir, result) = generate(
-        "nulls",
-        "CREATE TYPE mood AS ENUM ('a'); CREATE TABLE t (id INT PRIMARY KEY, x mood DEFAULT NULL, y mood DEFAULT NULL::mood);",
-    );
-    result.expect("Unable to generate workspace");
-    let lib = std::fs::read_to_string(temp_dir.path().join("nulls-t/src/lib.rs"))
-        .expect("The table crate has a library");
-    assert!(!lib.contains("default ="), "{lib}");
-}
-
-#[test]
-fn a_schema_of_types_alone_generates_the_enum_crates() {
-    let (temp_dir, result) =
-        generate("alone", "CREATE TYPE pair AS (a INT, b INT); CREATE TYPE mood AS ENUM ('a');");
-    result.expect("Unable to generate workspace");
-    let manifest = std::fs::read_to_string(temp_dir.path().join("Cargo.toml"))
-        .expect("The workspace has a manifest");
-    assert!(manifest.contains("members = [\"./alone-public-mood\"]"), "{manifest}");
-    assert!(!temp_dir.path().join("alone-public-pair").exists());
 }

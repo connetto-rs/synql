@@ -1,13 +1,12 @@
 //! Test module to verify mandatory triangular same-as relationship decoration.
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::GenericDialect;
+#[macro_use]
+mod catalog;
+
 use synql::prelude::*;
 
-#[test]
-fn test_mandatory_triangular_same_as() -> Result<(), Box<dyn std::error::Error>> {
-    let db = ParserDB::parse(&GenericDialect {},
-        "
+over_both_catalogs! {
+fn test_mandatory_triangular_same_as(db = "
     CREATE TABLE grandparent (id INT PRIMARY KEY);
     CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));
     CREATE TABLE sibling (id INT PRIMARY KEY, grandparent_id INT REFERENCES grandparent(id), UNIQUE(id, grandparent_id));
@@ -16,12 +15,11 @@ fn test_mandatory_triangular_same_as() -> Result<(), Box<dyn std::error::Error>>
         sibling_id INT REFERENCES sibling(id),
         FOREIGN KEY (sibling_id, id) REFERENCES sibling(id, grandparent_id)
     );
-",
-    )?;
+", &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_mandatory_triangular");
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("synql-mandatory-triangular")
         .generate_workspace_toml()
         .generate_rustfmt()
@@ -46,5 +44,5 @@ fn test_mandatory_triangular_same_as() -> Result<(), Box<dyn std::error::Error>>
         "Child struct should have {expected_decorator} decorator on sibling_id field. Content:\n{content}",
     );
 
-    Ok(())
+}
 }

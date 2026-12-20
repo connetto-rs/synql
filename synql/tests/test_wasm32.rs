@@ -2,13 +2,15 @@
 //! clients compile the models to, including its enum crates and its PostGIS
 //! columns, whose diesel enables `postgres_backend` without linking libpq.
 
+#[macro_use]
+mod catalog;
+
 use std::process::Command;
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
+CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE TYPE message_kind AS ENUM ('text', 'photo');
 CREATE TABLE probes (
     id UUID PRIMARY KEY,
@@ -23,13 +25,12 @@ CREATE TABLE probes (
 );
 ";
 
-#[test]
-fn test_wasm32() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn test_wasm32(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_wasm32");
 
-    let synql: SynQL<ParserDB> =
+    let synql: SynQL<_> =
         SynQL::new(&db, &workspace_path).name("synql-wasm32").generate_workspace_toml().into();
     synql.generate().expect("Unable to generate workspace");
 
@@ -43,4 +44,5 @@ fn test_wasm32() {
         "cargo check failed for the generated workspace on wasm32:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
 }

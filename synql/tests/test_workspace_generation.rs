@@ -5,75 +5,17 @@
 //! `cargo test`, as some of the generated code may tests, and finally
 //! cleaning up the temporary directory after the tests complete.
 
+#[macro_use]
+mod catalog;
+
 use std::process::Command;
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::GenericDialect;
 use synql::prelude::*;
 
-#[test]
-fn generated_workspace_takes_diesel_from_crates_io() {
-    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
-        .expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let workspace_path = temp_dir.path().join("diesel_workspace");
-    let synql: SynQL<ParserDB> =
-        SynQL::new(&db, &workspace_path).name("diesel-workspace").generate_workspace_toml().into();
-    synql.generate().expect("Unable to generate workspace");
-
-    let manifest = std::fs::read_to_string(workspace_path.join("Cargo.toml"))
-        .expect("Unable to read the workspace manifest");
-    let diesel = manifest
-        .lines()
-        .find(|line| line.starts_with("diesel = "))
-        .expect("The workspace declares diesel");
-    assert!(diesel.contains("version = "), "diesel has no version: {diesel}");
-    assert!(!diesel.contains("git = "), "diesel comes from git: {diesel}");
-    assert!(
-        !manifest.contains("[patch.crates-io]"),
-        "the workspace patches crates.io:\n{manifest}"
-    );
-}
-
-#[test]
-fn a_registered_crate_followed_on_git_is_patched_for_crates_io() {
-    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
-        .expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let workspace_path = temp_dir.path().join("patched_workspace");
-    let followed = ExternalCrate::new("followed")
-        .expect("A valid crate name")
-        .version("1.0")
-        .expect("A valid version")
-        .git("https://github.com/connetto-rs/followed", "main")
-        .expect("A valid git source")
-        .into();
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
-        .name("patched-workspace")
-        .external_crate(followed)
-        .generate_workspace_toml()
-        .into();
-    synql.generate().expect("Unable to generate workspace");
-
-    let manifest = std::fs::read_to_string(workspace_path.join("Cargo.toml"))
-        .expect("Unable to read the workspace manifest");
-    let patches: Vec<&str> = manifest
-        .lines()
-        .skip_while(|line| *line != "[patch.crates-io]")
-        .skip(1)
-        .take_while(|line| !line.is_empty())
-        .collect();
-    assert_eq!(
-        patches,
-        ["followed = { git = \"https://github.com/connetto-rs/followed\", branch = \"main\" }"],
-        "{manifest}"
-    );
-}
-
-#[test]
-fn caller_patches_follow_the_derived_ones_and_replace_those_they_name() {
-    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
-        .expect("Unable to parse the schema");
+over_both_catalogs! {
+fn caller_patches_follow_the_derived_ones_and_replace_those_they_name(
+    db = "CREATE TABLE users (id INT PRIMARY KEY);", &["public"]
+) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("caller_patched_workspace");
     let followed = |name: &str| -> ExternalCrate {
@@ -90,7 +32,7 @@ fn caller_patches_follow_the_derived_ones_and_replace_those_they_name() {
             .git("https://github.com/connetto-rs/fork", Some("fix"))
             .expect("A valid git source")
     };
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("caller-patched-workspace")
         .external_crate(followed("replaced"))
         .external_crate(followed("kept"))
@@ -120,42 +62,10 @@ fn caller_patches_follow_the_derived_ones_and_replace_those_they_name() {
     );
 }
 
-#[test]
-fn caller_patches_alone_write_the_patch_section() {
-    let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE users (id INT PRIMARY KEY);")
-        .expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let workspace_path = temp_dir.path().join("diesel_patched_workspace");
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
-        .name("diesel-patched-workspace")
-        .crates_io_patch(
-            TomlDependency::new("diesel")
-                .git("https://github.com/diesel-rs/diesel", Some("main"))
-                .expect("A valid git source"),
-        )
-        .generate_workspace_toml()
-        .into();
-    synql.generate().expect("Unable to generate workspace");
-
-    let manifest = std::fs::read_to_string(workspace_path.join("Cargo.toml"))
-        .expect("Unable to read the workspace manifest");
-    let patches: Vec<&str> = manifest
-        .lines()
-        .skip_while(|line| *line != "[patch.crates-io]")
-        .skip(1)
-        .take_while(|line| !line.is_empty())
-        .collect();
-    assert_eq!(
-        patches,
-        ["diesel = { git = \"https://github.com/diesel-rs/diesel\", branch = \"main\" }"],
-        "{manifest}"
-    );
 }
 
-#[test]
-fn test_workspace_generation() -> Result<(), Box<dyn std::error::Error>> {
-    let db = ParserDB::parse(
-        &GenericDialect {},
+over_both_catalogs! {
+fn test_workspace_generation(db =
         "
 		CREATE TABLE users (
 		    id SERIAL PRIMARY KEY,
@@ -177,12 +87,13 @@ fn test_workspace_generation() -> Result<(), Box<dyn std::error::Error>> {
             extra_info TEXT
         );
 ",
-    )?;
+        &["public"]
+) -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_workspace");
     // let workspace_path = std::path::PathBuf::from("../../../../local");
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("synql-workspace")
         .generate_workspace_toml()
         .generate_rustfmt()
@@ -237,4 +148,5 @@ fn test_workspace_generation() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
 }

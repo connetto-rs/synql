@@ -1,10 +1,11 @@
 //! A workspace generated with a license and a repository packages for
 //! crates.io, every crate it generates included.
 
+#[macro_use]
+mod catalog;
+
 use std::process::Command;
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -14,12 +15,11 @@ CREATE TABLE comments (id INT PRIMARY KEY, user_id INT NOT NULL REFERENCES users
 CREATE TABLE extended_comments (id INT PRIMARY KEY REFERENCES comments (id), extra TEXT);
 ";
 
-#[test]
-fn generated_workspace_packages_for_crates_io() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn generated_workspace_packages_for_crates_io(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("publishable_workspace");
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("publishable")
         .version(0, 3, 1)
         .license("MIT")
@@ -57,4 +57,5 @@ fn generated_workspace_packages_for_crates_io() {
         ),
         "the users crate is not pinned at the workspace version:\n{manifest}"
     );
+}
 }

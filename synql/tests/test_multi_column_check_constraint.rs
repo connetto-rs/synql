@@ -2,17 +2,15 @@
 //! validate them on the whole record and compile, except constraints on a
 //! surrogate key, which the record cannot know before insertion.
 
+#[macro_use]
+mod catalog;
+
 use std::process::Command;
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::GenericDialect;
 use synql::prelude::*;
 
-#[test]
-fn test_multi_column_check_constraint() {
-    let db = ParserDB::parse(
-        &GenericDialect {},
-        "
+over_both_catalogs! {
+fn test_multi_column_check_constraint(db = "
     CREATE TABLE test_table (
         id INT PRIMARY KEY,
         value1 INT,
@@ -24,14 +22,11 @@ fn test_multi_column_check_constraint() {
         parent_id INT,
         CHECK (id <> parent_id)
     );
-",
-    )
-    .expect("Unable to parse the schema");
-
+", &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_multi_column_check");
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("synql-multi-column-check")
         .generate_workspace_toml()
         .generate_rustfmt()
@@ -75,4 +70,5 @@ fn test_multi_column_check_constraint() {
         "cargo check failed for the generated workspace:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
 }

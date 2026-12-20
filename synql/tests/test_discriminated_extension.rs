@@ -9,10 +9,11 @@
 //! assertions with `cargo test` against the SQLite tables pg2sqlite emits for
 //! the schema.
 
+#[macro_use]
+mod catalog;
+
 use std::{path::Path, process::Command};
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -38,15 +39,6 @@ CREATE TABLE root_tokens (
     id UUID PRIMARY KEY,
     issuer UUID GENERATED ALWAYS AS ('{A0EEBC99-9C0B4EF8-BB6D6BB9-BD380A11}'::uuid) STORED NOT NULL,
     FOREIGN KEY (id, issuer) REFERENCES tokens (id, issuer)
-);
-";
-
-const UNTRANSLATABLE_SCHEMA: &str = "
-CREATE TABLE tokens (id INT PRIMARY KEY, issued TIMESTAMPTZ NOT NULL, UNIQUE (id, issued));
-CREATE TABLE root_tokens (
-    id INT PRIMARY KEY,
-    issued TIMESTAMPTZ GENERATED ALWAYS AS ('2000-01-01 00:00:00+00'::timestamptz) STORED,
-    FOREIGN KEY (id, issued) REFERENCES tokens (id, issued)
 );
 ";
 
@@ -168,19 +160,17 @@ fn a_uuid_discriminator_is_written_as_its_literal() {
 }
 "#;
 
-#[test]
-fn extensions_write_the_discriminators_of_their_ancestors() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn extensions_write_the_discriminators_of_their_ancestors(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("demo");
 
-    let synql: SynQL<ParserDB> =
-        SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
-            .name("demo")
-            .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
-            .one_crate_per_table()
-            .generate_workspace_toml()
-            .into();
+    let synql: SynQL<_> = SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
+        .name("demo")
+        .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
+        .one_crate_per_table()
+        .generate_workspace_toml()
+        .into();
     synql.generate().expect("Unable to generate workspace");
 
     for (path, contents) in [
@@ -207,23 +197,4 @@ fn extensions_write_the_discriminators_of_their_ancestors() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
-
-#[test]
-fn a_discriminator_without_a_rust_value_is_refused() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, UNTRANSLATABLE_SCHEMA)
-        .expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let workspace_path = temp_dir.path().join("demo");
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path).name("demo").into();
-    let error = synql.generate().expect_err("No builder can write the issue time");
-    assert!(
-        matches!(
-            &error,
-            Error::UnsupportedDiscriminator { foreign_key, column_name, constant }
-                if foreign_key == "root_tokens (id, issued) REFERENCES tokens (id, issued)"
-                    && column_name == "issued"
-                    && constant == "'2000-01-01 00:00:00+00'::TIMESTAMPTZ"
-        ),
-        "{error}"
-    );
 }

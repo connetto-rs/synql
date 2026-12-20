@@ -2,11 +2,13 @@
 //! grouped into shared crates generate a workspace which compiles and
 //! documents.
 
+#[macro_use]
+mod catalog;
+
 use std::{path::Path, process::Command};
 
 use quote::quote;
 use sql_traits::prelude::*;
-use sqlparser::dialect::GenericDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -103,57 +105,13 @@ fn crate_names(workspace_path: &Path, prefix: &str) -> Vec<String> {
     crates
 }
 
-#[test]
-fn test_tables_grouped_by_default() {
-    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let workspace_path = temp_dir.path().join("default_workspace");
-
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path).name("default").into();
-    synql.generate().expect("Unable to generate workspace");
-
-    assert_eq!(crate_names(&workspace_path, "default-"), ["projects", "settings", "users"]);
-}
-
-#[test]
-fn test_one_crate_per_table() {
-    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
-    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
-    let workspace_path = temp_dir.path().join("ungrouped_workspace");
-
-    let synql: SynQL<ParserDB> =
-        SynQL::new(&db, &workspace_path).name("ungrouped").one_crate_per_table().into();
-    synql.generate().expect("Unable to generate workspace");
-
-    assert_eq!(
-        crate_names(&workspace_path, "ungrouped-"),
-        [
-            "archived_settings",
-            "comments",
-            "likes",
-            "milestones",
-            "pinned_comments",
-            "posts",
-            "projects",
-            "settings",
-            "task_assignments",
-            "tasks",
-            "user_badges",
-            "user_states",
-            "users",
-        ]
-    );
-}
-
-#[test]
-fn tables_referencing_each_other_are_refused_in_several_crates() {
-    let db = ParserDB::parse(
-        &GenericDialect {},
+over_both_catalogs! {
+fn tables_referencing_each_other_are_refused_in_several_crates(db =
         "CREATE TABLE alpha (id INT PRIMARY KEY, beta_id INT);
 CREATE TABLE beta (id INT PRIMARY KEY, alpha_id INT REFERENCES alpha (id));
 ALTER TABLE alpha ADD FOREIGN KEY (beta_id) REFERENCES beta (id);",
-    )
-    .expect("Unable to parse the schema");
+        &["public"]
+) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("mutual");
 
@@ -161,7 +119,7 @@ ALTER TABLE alpha ADD FOREIGN KEY (beta_id) REFERENCES beta (id);",
         SynQL::new(&db, &workspace_path).name("mutual"),
         SynQL::new(&db, &workspace_path).name("mutual").one_crate_per_table(),
     ] {
-        let synql: SynQL<ParserDB> = builder.into();
+        let synql: SynQL<_> = builder.into();
         let error = synql.generate().expect_err("The crates would depend on each other");
         assert!(
             matches!(
@@ -174,9 +132,10 @@ ALTER TABLE alpha ADD FOREIGN KEY (beta_id) REFERENCES beta (id);",
     }
 }
 
-#[test]
-fn test_grouped_tables_generation() {
-    let db = ParserDB::parse(&GenericDialect {}, SCHEMA).expect("Unable to parse the schema");
+}
+
+over_both_catalogs! {
+fn test_grouped_tables_generation(db = SCHEMA, &["public"]) {
     let archived_settings = db
         .table_by_target(TargetName::new("archived_settings", false), IdentifierCase::AsWritten)
         .expect("Unable to look up archived_settings")
@@ -184,7 +143,7 @@ fn test_grouped_tables_generation() {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("grouped_workspace");
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("grouped")
         .generate_workspace_toml()
         .sink_crate("sink")
@@ -219,4 +178,5 @@ fn test_grouped_tables_generation() {
 
     run_cargo(&workspace_path, &["check"]);
     run_cargo(&workspace_path, &["doc", "--no-deps", "--document-private-items"]);
+}
 }

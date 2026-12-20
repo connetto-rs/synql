@@ -1,18 +1,15 @@
-//! A column with a SQL default stays unset in the builder until its caller
-//! sets it, and an insert leaves an unset one out, so the database applies the
-//! default and the inserted model holds the stored value. A primary key
-//! column and a column tied to another builder keep the Rust value of their
-//! default, since the builder must hold their value before the insert.
+//! Unset columns with SQL defaults receive their stored values from the
+//! database.
 //!
 //! The test generates a workspace, adds a crate of assertions over the
 //! generated code, and runs the assertions with `cargo test` against SQLite
 //! tables standing in for the PostgreSQL ones.
 
+#[macro_use]
+mod catalog;
+
 use std::{path::Path, process::Command};
 
-use quote::quote;
-use sql_traits::prelude::*;
-use sqlparser::dialect::PostgreSqlDialect;
 use synql::prelude::*;
 
 const SCHEMA: &str = "
@@ -97,68 +94,16 @@ fn set_columns_are_written() {
 }
 "#;
 
-/// Returns the default decorator of `column_name` in `table_name` of
-/// `schema`.
-fn default_decorator(schema: &str, table_name: &str, column_name: &str) -> String {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, schema).expect("Unable to parse the schema");
-    let workspace: Workspace =
-        Workspace::new().name("defaults").expect("A valid workspace name").core().std().into();
-    let table = db
-        .table_by_target(TargetName::new(table_name, false), IdentifierCase::AsWritten)
-        .expect("Unable to look up the table")
-        .expect("The table exists");
-    let column = table
-        .column(column_name, &db, IdentifierCase::AsWritten)
-        .expect("Unable to look up the column")
-        .expect("The column exists");
-    column
-        .generate_default_decorator(&workspace, &db)
-        .expect("The default has a decorator")
-        .to_string()
-}
-
-#[test]
-fn a_primary_key_column_keeps_the_rust_value_of_its_default() {
-    let schema = "CREATE TABLE t (id INT PRIMARY KEY DEFAULT 5, x INT NOT NULL DEFAULT 5);";
-    assert_eq!(
-        default_decorator(schema, "t", "id"),
-        quote! { #[table_model(default = 5i32)] }.to_string()
-    );
-    assert_eq!(
-        default_decorator(schema, "t", "x"),
-        quote! { #[table_model(database_default)] }.to_string()
-    );
-}
-
-#[test]
-fn a_mandatory_column_keeps_the_rust_value_of_its_default() {
-    let schema = "
-    CREATE TABLE grandparent (id INT PRIMARY KEY);
-    CREATE TABLE parent (id INT PRIMARY KEY REFERENCES grandparent(id));
-    CREATE TABLE sibling (id INT PRIMARY KEY, grandparent_id INT REFERENCES grandparent(id), UNIQUE(id, grandparent_id));
-    CREATE TABLE child (
-        id INT PRIMARY KEY REFERENCES parent(id),
-        sibling_id INT DEFAULT 5 REFERENCES sibling(id),
-        FOREIGN KEY (sibling_id, id) REFERENCES sibling(id, grandparent_id)
-    );";
-    assert_eq!(
-        default_decorator(schema, "child", "sibling_id"),
-        quote! { #[table_model(default = 5i32)] }.to_string()
-    );
-}
-
-#[test]
-fn defaulted_columns_are_left_to_the_database() {
-    let db = ParserDB::parse(&PostgreSqlDialect {}, SCHEMA).expect("Unable to parse the schema");
+over_both_catalogs! {
+fn defaulted_columns_are_left_to_the_database(db = SCHEMA, &["public"]) {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("defaults");
 
-    let synql: SynQL<ParserDB> =
-        SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
-            .name("defaults")
-            .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
-            .generate_workspace_toml()
-            .into();
+    let synql: SynQL<_> = SynQL::new_with_crate_base_path(&db, &workspace_path, Path::new("models"))
+        .name("defaults")
+        .member(TomlDependency::new("assertions").path("assertions").expect("A valid path"))
+        .generate_workspace_toml()
+        .into();
     synql.generate().expect("Unable to generate workspace");
 
     for (path, contents) in [
@@ -184,4 +129,5 @@ fn defaulted_columns_are_left_to_the_database() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
 }

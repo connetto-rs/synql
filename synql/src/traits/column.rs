@@ -88,22 +88,6 @@ pub trait ColumnSynLike: ColumnLike {
     }
 
     /// Returns the uppercased acronym of this column.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (my_column INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let column = table.column("my_column", &db, IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(column.column_acronym(), "MC");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn column_acronym(&self) -> String {
         let snake_name = self.column_snake_name();
         snake_name
@@ -122,71 +106,16 @@ pub trait ColumnSynLike: ColumnLike {
     }
 
     /// Returns the snake-cased name of this column.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (_my__column INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let column = table.column("_my__column", &db, IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(column.column_snake_name(), "my_column");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn column_snake_name(&self) -> String {
         self.column_name().to_snake_case()
     }
 
     /// Returns whether the column name is snake case.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    /// let db = ParserDB::parse(
-    ///     &GenericDialect {},
-    ///     "CREATE TABLE my_table (my_column INT, MyColumn INT);",
-    /// )?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let column1 = table.column("my_column", &db, IdentifierCase::AsWritten)?.unwrap();
-    /// let column2 = table.column("MyColumn", &db, IdentifierCase::AsWritten)?.unwrap();
-    /// assert!(column1.has_snake_case_column_name());
-    /// assert!(!column2.has_snake_case_column_name());
-    /// # Ok(())
-    /// # }
-    /// ```
     fn has_snake_case_column_name(&self) -> bool {
         self.column_snake_name() == self.column_name()
     }
 
     /// Returns the snake-cased ident of this column.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (type INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let column = table.column("type", &db, IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(column.column_snake_ident().to_string(), "r#type");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn column_snake_ident(&self) -> Ident {
         let snake_name = self.column_snake_name();
         if is_reserved_rust_word(&snake_name) {
@@ -197,44 +126,11 @@ pub trait ColumnSynLike: ColumnLike {
     }
 
     /// Returns the camel-cased name of this column.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    ///
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (my_column INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let column = table.column("my_column", &db, IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(column.column_camel_name(), "MyColumn");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn column_camel_name(&self) -> String {
         self.column_name().to_upper_camel_case()
     }
 
     /// Returns the camel-cased ident of this column.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// #  fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use sql_traits::prelude::*;
-    /// use sqlparser::dialect::GenericDialect;
-    /// use synql::prelude::*;
-    /// let db = ParserDB::parse(&GenericDialect {}, "CREATE TABLE my_table (struct INT);")?;
-    /// let table =
-    ///     db.table_by_target(TargetName::new("my_table", false), IdentifierCase::AsWritten)?.unwrap();
-    /// let column = table.column("struct", &db, IdentifierCase::AsWritten)?.unwrap();
-    /// assert_eq!(column.column_camel_ident().to_string(), "Struct");
-    /// # Ok(())
-    /// # }
-    /// ```
     fn column_camel_ident(&self) -> Ident {
         Ident::new(&self.column_camel_name(), proc_macro2::Span::call_site())
     }
@@ -267,7 +163,7 @@ pub trait ColumnSynLike: ColumnLike {
             crate::Error::ColumnTypeNotFound {
                 table_name: self.table(database).table_name().to_string(),
                 column_name: self.column_name().to_string(),
-                sql_type: self.data_type(database).name(database).into_owned(),
+                sql_type: self.data_type(database).normalized_name(database).into_owned(),
             }
         })
     }

@@ -1,15 +1,14 @@
 //! Test module to verify DAG sink generation.
 
+#[macro_use]
+mod catalog;
+
 use std::process::Command;
 
-use sql_traits::prelude::ParserDB;
-use sqlparser::dialect::GenericDialect;
 use synql::prelude::*;
 
-#[test]
-fn test_dag_sink_generation() -> Result<(), Box<dyn std::error::Error>> {
-    let db = ParserDB::parse(
-        &GenericDialect {},
+over_both_catalogs! {
+fn test_dag_sink_generation(db =
         "
 		CREATE TABLE users (
 		    id SERIAL PRIMARY KEY,
@@ -29,11 +28,12 @@ fn test_dag_sink_generation() -> Result<(), Box<dyn std::error::Error>> {
             data TEXT
         );
 ",
-    )?;
+        &["public"]
+) -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
     let workspace_path = temp_dir.path().join("synql_dag_workspace");
 
-    let synql: SynQL<ParserDB> = SynQL::new(&db, &workspace_path)
+    let synql: SynQL<_> = SynQL::new(&db, &workspace_path)
         .name("synql-dag-workspace")
         .generate_workspace_toml()
         .dag_sink_crate_prefix("sink_")
@@ -108,4 +108,5 @@ fn test_dag_sink_generation() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     Ok(())
+}
 }
