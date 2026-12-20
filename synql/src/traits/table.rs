@@ -420,7 +420,7 @@ where
         workspace: &Workspace,
     ) -> Result<Vec<proc_macro2::TokenStream>, LookupError> {
         let mut fks = Vec::new();
-        for foreign_key in self.foreign_keys(database)? {
+        for foreign_key in foreign_keys_by_position(self, database)? {
             if foreign_key.is_vertical_same_as(database)? {
                 continue;
             }
@@ -537,7 +537,7 @@ where
         workspace: &Workspace,
     ) -> Result<Vec<proc_macro2::TokenStream>, LookupError> {
         let mut decorators = Vec::new();
-        for foreign_key in self.foreign_keys(database)? {
+        for foreign_key in foreign_keys_by_position(self, database)? {
             if foreign_key.is_composite(database)? || !foreign_key.is_singleton(database)? {
                 continue;
             }
@@ -655,6 +655,44 @@ where
 }
 
 impl<T: TableLike> TableSynLike for T where <T::DB as DatabaseLike>::Column: ColumnSynLike {}
+
+/// Returns the foreign keys of `table` ordered by the positions of their host
+/// columns, then by the name and schema of the referenced table, then by the
+/// positions of the referenced columns, so the generated code does not follow
+/// the order the catalog lists them in.
+///
+/// # Errors
+///
+/// Returns a [`LookupError`] when the foreign keys or the tables and columns
+/// they involve cannot be resolved.
+pub(crate) fn foreign_keys_by_position<'db, T: TableLike>(
+    table: &'db T,
+    database: &'db T::DB,
+) -> Result<Vec<&'db <T::DB as DatabaseLike>::ForeignKey>, LookupError> {
+    let host_columns: Vec<_> = table.columns(database)?.collect();
+    let mut keyed = Vec::new();
+    for foreign_key in table.foreign_keys(database)? {
+        let referenced_table = foreign_key.referenced_table(database)?;
+        let referenced_columns: Vec<_> = referenced_table.columns(database)?.collect();
+        let order = (
+            column_positions(foreign_key.host_columns(database)?, &host_columns),
+            referenced_table.table_name(),
+            referenced_table.table_schema(),
+            column_positions(foreign_key.referenced_columns(database)?, &referenced_columns),
+        );
+        keyed.push((order, foreign_key));
+    }
+    keyed.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    Ok(keyed.into_iter().map(|(_, foreign_key)| foreign_key).collect())
+}
+
+/// Returns the position of each of `columns` among `table_columns`.
+fn column_positions<'db, C: PartialEq + 'db>(
+    columns: impl Iterator<Item = &'db C>,
+    table_columns: &[&'db C],
+) -> Vec<Option<usize>> {
+    columns.map(|column| table_columns.iter().position(|candidate| *candidate == column)).collect()
+}
 
 /// Spells `foreign_key` as `host (columns) REFERENCES referenced (columns)`,
 /// which names it whether or not the schema gave it a name.
