@@ -171,7 +171,9 @@ CREATE TABLE stamps (
     ago TIMESTAMPTZ NOT NULL CHECK (ago <= now() + INTERVAL '-5 minutes ago'),
     millis TIMESTAMPTZ NOT NULL CHECK (millis <= now() + INTERVAL '300000 ms'),
     micros TIMESTAMPTZ NOT NULL CHECK (micros <= now() + INTERVAL '300000000 usec'),
-    fraction TIMESTAMPTZ NOT NULL CHECK (fraction <= now() + '00:04:59.999999'::interval)
+    fraction TIMESTAMPTZ NOT NULL CHECK (fraction <= now() + '00:04:59.999999'::interval),
+    iso TIMESTAMPTZ NOT NULL CHECK (iso <= now() + INTERVAL 'PT5M'),
+    halves TIMESTAMPTZ NOT NULL CHECK (halves <= now() + INTERVAL '0.5 hours -25 minutes')
 );
 CREATE TABLE leases (
     id INT PRIMARY KEY,
@@ -1336,7 +1338,8 @@ fn now_shifts_by_every_spelling_of_five_minutes() {
         )*};
     }
     assert_five_minutes!(
-        spelled, glued, shouted, seconds, clock, short_clock, mixed, ago, millis, micros, fraction
+        spelled, glued, shouted, seconds, clock, short_clock, mixed, ago, millis, micros, fraction,
+        iso, halves
     );
 }
 
