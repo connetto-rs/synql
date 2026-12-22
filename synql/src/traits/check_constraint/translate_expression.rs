@@ -19,19 +19,19 @@ use sqlparser::ast::{
     FunctionArguments, Interval, UnaryOperator, Value, ValueWithSpan,
 };
 use sqlparser_expr_eval::{
-    builtin_type,
+    ComparisonOperator, builtin_type,
     predicate::{Matching, PatternMatch, listed, pattern_match, through_kept_casts, unlisted},
-    sql_values::postgres::BuiltinType,
+    sql_values::postgres::{BuiltinType, Literal},
     syntax::unnest,
 };
 
 use super::{
-    interval::fixed_microseconds, like_pattern::LikePattern, regex_pattern::RegexPattern,
-    similar_pattern,
+    integer_comparisons::integer_comparison, interval::fixed_microseconds,
+    like_pattern::LikePattern, regex_pattern::RegexPattern, similar_pattern,
 };
 use crate::{
     Error,
-    structs::{ExternalTypeRef, UnsupportedCheck, Workspace},
+    structs::{ExternalTypeRef, LiteralError, UnsupportedCheck, Workspace},
     traits::{column::ColumnSynLike, function::FunctionSynLike, table::TableSynLike},
 };
 
@@ -477,6 +477,19 @@ enum Comparison {
     GtEq,
 }
 
+impl From<Comparison> for ComparisonOperator {
+    fn from(comparison: Comparison) -> Self {
+        match comparison {
+            Comparison::Eq => Self::Eq,
+            Comparison::NotEq => Self::NotEq,
+            Comparison::Lt => Self::Lt,
+            Comparison::LtEq => Self::LtEq,
+            Comparison::Gt => Self::Gt,
+            Comparison::GtEq => Self::GtEq,
+        }
+    }
+}
+
 impl Comparison {
     /// Returns the comparison the SQL operator makes, if it makes one.
     fn of(op: &BinaryOperator) -> Option<Self> {
@@ -839,6 +852,11 @@ where
         comparison: Comparison,
         right: &Expr,
     ) -> Result<TokenStream, Error> {
+        if let Some((integer, comparison, bound)) =
+            self.integer_comparison(left, comparison, right)?
+        {
+            return self.negated_comparison(integer, comparison, &bound);
+        }
         let (left_operand, right_operand) = self.operand_pair(left, right, None)?;
         let (left_reading, right_reading) = self.readings(&left_operand, &right_operand)?;
         if let Some((length, empty)) =
@@ -883,6 +901,22 @@ where
         let Some(comparison) = Comparison::of(op) else {
             return Ok(None);
         };
+        if let Some((integer, comparison, bound)) =
+            self.integer_comparison(left, comparison, right)?
+        {
+            return self.map_comparison_to_validation_error(integer, comparison, &bound);
+        }
+        self.map_comparison_to_validation_error(left, comparison, right)
+    }
+
+    /// Maps the comparison to a dedicated validation error, when one exists
+    /// for its shape.
+    fn map_comparison_to_validation_error(
+        &self,
+        left: &Expr,
+        comparison: Comparison,
+        right: &Expr,
+    ) -> Result<Option<Check>, Error> {
         Ok(match (self.mapped_operand(left)?, self.mapped_operand(right)?) {
             (Mapped::Column(column), Mapped::Literal(value, cast)) => {
                 self.map_value_expr_to_single_field_error(column, value, cast, comparison)?
@@ -1181,7 +1215,7 @@ where
                 let ty = type_hint.ok_or_else(|| {
                     self.unsupported(UnsupportedCheck::UntypedNumber(number.clone()))
                 })?;
-                let tokens = ty.cast(number).map_err(|_| {
+                let tokens = ty.cast(Literal::Number(number)).map_err(|_| {
                     self.unsupported(UnsupportedCheck::MixedTypes {
                         left: type_name(ty),
                         right: number.clone(),
@@ -1207,13 +1241,31 @@ where
         string: &str,
         ty: ExternalTypeRef<'workspace>,
     ) -> Result<TokenStream, Error> {
-        ty.cast(string).map_err(|_| {
-            self.unsupported(if ty.is_nan_literal(string) {
-                UnsupportedCheck::NotANumber(value.to_string())
-            } else {
-                UnsupportedCheck::MixedTypes { left: type_name(ty), right: value.to_string() }
+        ty.cast(Literal::Quoted(string)).map_err(|error| {
+            self.unsupported(match error {
+                LiteralError::NotANumber => UnsupportedCheck::NotANumber(value.to_string()),
+                LiteralError::Unrepresentable => {
+                    UnsupportedCheck::MixedTypes { left: type_name(ty), right: value.to_string() }
+                }
             })
         })
+    }
+
+    /// Returns the comparison of an integer with a `numeric` constant as the
+    /// integer, the comparison and the integer literal PostgreSQL finds it
+    /// TRUE for the same integers with, or `None` for any other comparison.
+    fn integer_comparison<'expr>(
+        &self,
+        left: &'expr Expr,
+        comparison: Comparison,
+        right: &'expr Expr,
+    ) -> Result<Option<(&'expr Expr, Comparison, Expr)>, Error> {
+        let bounded =
+            integer_comparison(left, comparison.into(), right, self.table()?, self.database)?;
+        Ok(bounded.and_then(|(integer, operator, bound)| {
+            let comparison = Comparison::of(&operator.binary())?;
+            Some((integer, comparison, Expr::value(Value::Number(bound.to_string(), false))))
+        }))
     }
 
     /// Returns the Rust type of the SQL type a value is cast to.
@@ -1670,6 +1722,11 @@ where
         comparison: Comparison,
         right: &Expr,
     ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        if let Some((integer, comparison, bound)) =
+            self.integer_comparison(left, comparison, right)?
+        {
+            return self.comparison(integer, comparison, &bound);
+        }
         let (left_operand, right_operand) = self.operand_pair(left, right, None)?;
         let (left_reading, right_reading) = self.readings(&left_operand, &right_operand)?;
         if let Some((length, empty)) =

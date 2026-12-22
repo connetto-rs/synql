@@ -1,8 +1,9 @@
 //! Struct representing a reference to an external crate and one of its types.
 
 use quote::ToTokens;
+use sqlparser_expr_eval::sql_values::postgres::Literal;
 
-use crate::structs::{ExternalCrate, ExternalType, external_type::Trait};
+use crate::structs::{ExternalCrate, ExternalType, LiteralError, external_type::Trait};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// Struct representing a reference to an external crate and one of its types.
@@ -129,15 +130,17 @@ impl<'workspace> ExternalTypeRef<'workspace> {
         self.type_ref.is_enum()
     }
 
-    /// Casts a value to the external type.
-    pub(crate) fn cast(&self, value: &str) -> Result<proc_macro2::TokenStream, syn::Error> {
-        self.type_ref.cast(value)
-    }
-
-    /// Returns whether the type is a Rust float and the value is PostgreSQL's
-    /// spelling of NaN for it.
-    pub(crate) fn is_nan_literal(&self, value: &str) -> bool {
-        self.type_ref.is_nan_literal(value)
+    /// Returns the tokens of the value of the external type that PostgreSQL
+    /// reads the literal as.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`LiteralError`] of a literal without a value of the type.
+    pub(crate) fn cast(
+        &self,
+        literal: Literal<'_>,
+    ) -> Result<proc_macro2::TokenStream, LiteralError> {
+        self.type_ref.cast(literal)
     }
 
     /// Returns true if the `ExternalTypeRef` is of boolean type.

@@ -384,6 +384,14 @@ CREATE TABLE handles (
     weight DOUBLE PRECISION NOT NULL CHECK (weight > 0.5),
     stamped TIMESTAMPTZ NOT NULL CHECK (stamped <= NOW())
 );
+CREATE TABLE spellings (
+    id INT PRIMARY KEY,
+    enabled BOOLEAN NOT NULL CHECK (enabled = 'yes'),
+    amount INT NOT NULL CHECK (amount < 1e0),
+    grouped SMALLINT NOT NULL CHECK (grouped <> ' 1_000 '),
+    ceiling INT NOT NULL CHECK (ceiling <= 2.5),
+    floor BIGINT NOT NULL CHECK (-1.5 < floor)
+);
 ";
 
 const CHECKS_MANIFEST: &str = r#"[package]
@@ -500,6 +508,7 @@ synql-check-translation-conversions.workspace = true
 synql-check-translation-bounds.workspace = true
 synql-check-translation-flagged_bounds.workspace = true
 synql-check-translation-handles.workspace = true
+synql-check-translation-spellings.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 serde_json.workspace = true
@@ -1840,6 +1849,31 @@ fn varchar_checks_validate_as_text_checks() {
     assert!(validate(Some("b"), Some("b")).is_ok());
     assert!(validate(Some("b"), None).is_ok());
     assert!(is_check_violation(validate(Some("b"), Some("c"))));
+}
+
+#[test]
+fn literals_read_as_postgresql_spells_them() {
+    use synql_check_translation_spellings::spellings;
+    type Spellings = <spellings::table as TableExt>::NewValues;
+    let enabled =
+        |enabled: bool| <Spellings as ValidateColumn<spellings::enabled>>::validate_column(&enabled);
+    assert!(enabled(true).is_ok());
+    assert!(is_check_violation(enabled(false)));
+    let amount = |amount: i32| <Spellings as ValidateColumn<spellings::amount>>::validate_column(&amount);
+    assert!(amount(0).is_ok());
+    assert!(amount(i32::MIN).is_ok());
+    assert!(amount(1).is_err());
+    let grouped =
+        |grouped: i16| <Spellings as ValidateColumn<spellings::grouped>>::validate_column(&grouped);
+    assert!(grouped(999).is_ok());
+    assert!(is_check_violation(grouped(1_000)));
+    let ceiling =
+        |ceiling: i32| <Spellings as ValidateColumn<spellings::ceiling>>::validate_column(&ceiling);
+    assert!(ceiling(2).is_ok());
+    assert!(ceiling(3).is_err());
+    let floor = |floor: i64| <Spellings as ValidateColumn<spellings::floor>>::validate_column(&floor);
+    assert!(floor(-1).is_ok());
+    assert!(floor(-2).is_err());
 }
 "##;
 

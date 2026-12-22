@@ -14,6 +14,7 @@ mod enum_variant;
 pub use enum_variant::EnumVariant;
 pub(crate) use enum_variant::rust_type_name;
 mod external_type;
+pub(crate) use external_type::LiteralError;
 pub use external_type::{ExternalType, ExternalTypeBuilder, Trait};
 mod external_type_ref;
 pub use external_type_ref::ExternalTypeRef;
