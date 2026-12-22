@@ -30,3 +30,36 @@ fn a_check_that_is_not_a_predicate_is_unsupported(db =
     assert!(matches!(reason, UnsupportedCheck::Expression(_)), "Unexpected reason: {reason:?}");
 }
 }
+
+over_both_catalogs! {
+fn a_nan_literal_is_unsupported(db =
+    "CREATE TABLE t (id INT PRIMARY KEY, ratio DOUBLE PRECISION CHECK (ratio <> 'NaN'));",
+    &["public"]
+) {
+    let reason = unsupported_reason(&db);
+    assert!(matches!(reason, UnsupportedCheck::NotANumber(_)), "Unexpected reason: {reason:?}");
+}
+}
+
+over_both_catalogs! {
+fn an_integer_compared_with_a_fraction_it_never_equals_is_unsupported(db =
+    "CREATE TABLE t (id INT PRIMARY KEY, a INT CHECK (a <> 1.5));",
+    &["public"]
+) {
+    unsupported_reason(&db);
+}
+}
+
+#[test]
+fn a_literal_the_column_type_has_no_value_of_is_unsupported() {
+    for check in ["enabled = 'maybe'", "owner <> 'five'"] {
+        let db = catalog::parse(&format!(
+            "CREATE TABLE t (id INT PRIMARY KEY, enabled BOOLEAN, owner OID, CHECK ({check}));"
+        ));
+        let reason = unsupported_reason(&db);
+        assert!(
+            matches!(reason, UnsupportedCheck::MixedTypes { .. }),
+            "Unexpected reason for `{check}`: {reason:?}"
+        );
+    }
+}

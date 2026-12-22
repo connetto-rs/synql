@@ -14,6 +14,7 @@ use sql_traits::{
 };
 use sqlparser::ast::{BinaryOperator, CastKind, Expr, visit_expressions};
 
+mod integer_comparisons;
 mod interval;
 mod like_pattern;
 mod regex_pattern;

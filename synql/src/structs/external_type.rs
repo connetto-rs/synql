@@ -8,6 +8,9 @@ use std::{fmt::Debug, hash::Hash};
 pub use builder::ExternalTypeBuilder;
 use proc_macro2::Span;
 use quote::{ToTokens, quote};
+use sqlparser_expr_eval::sql_values::postgres::{
+    BuiltinType, CastValue, Literal, cast_literal, number_constant,
+};
 pub use traits_mask::Trait;
 
 use crate::structs::EnumVariant;
@@ -102,102 +105,76 @@ impl ExternalType {
         self.postgres_types.iter().any(|t| t.eq_ignore_ascii_case(postgres_type))
     }
 
-    /// Casts a value to the external type, the label of a PostgreSQL enum
-    /// type to its variant and PostgreSQL's spellings of a UUID to a
-    /// `rosetta_uuid::Uuid`.
-    pub(crate) fn cast(&self, value: &str) -> Result<proc_macro2::TokenStream, syn::Error> {
-        let string_rust_type = self.rust_type.to_token_stream().to_string();
-
-        // Reusable error factory for parse failures in the match arms.
-        let mk_err = || {
-            syn::Error::new_spanned(
-                self.rust_type.to_token_stream(),
-                format!("Cannot cast value to external type: {self:?}"),
-            )
-        };
-
+    /// Returns the tokens of the value of the external type that PostgreSQL
+    /// 18 reads the literal as, a quoted literal by the input function of the
+    /// type and a numeric constant as its exact value, the label of a
+    /// PostgreSQL enum type as its variant.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LiteralError::NotANumber`] for a float NaN, which PostgreSQL
+    /// orders above every other float while Rust leaves it unordered, and
+    /// [`LiteralError::Unrepresentable`] for a literal the type holds no value
+    /// of.
+    pub(crate) fn cast(
+        &self,
+        literal: Literal<'_>,
+    ) -> Result<proc_macro2::TokenStream, LiteralError> {
+        let rust_type = &self.rust_type;
         if self.is_enum() {
             let variant = self
                 .variants()
                 .iter()
-                .find(|variant| variant.label() == value)
-                .ok_or_else(mk_err)?;
-            let rust_type = &self.rust_type;
+                .find(|variant| literal == Literal::Quoted(variant.label()))
+                .ok_or(LiteralError::Unrepresentable)?;
             let ident = variant.ident();
             return Ok(quote! { #rust_type::#ident });
         }
-
-        Ok(match string_rust_type.as_str() {
-            "String" | "str" => {
-                quote! { #value }
+        let spelling = rust_type.to_token_stream().to_string();
+        if let ("String" | "str", Literal::Quoted(text)) = (spelling.as_str(), literal) {
+            return Ok(quote! { #text });
+        }
+        let target = match spelling.as_str() {
+            "bool" => Some(BuiltinType::Boolean),
+            "i16" => Some(BuiltinType::Smallint),
+            "i32" | "usize" => Some(BuiltinType::Integer),
+            "i64" => Some(BuiltinType::Bigint),
+            "f32" => Some(BuiltinType::Real),
+            "f64" => Some(BuiltinType::DoublePrecision),
+            ":: rosetta_uuid :: Uuid" => Some(BuiltinType::Uuid),
+            _ => None,
+        };
+        let value = match (literal, target) {
+            (
+                Literal::Number(number),
+                Some(target @ (BuiltinType::Real | BuiltinType::DoublePrecision)),
+            ) => cast_literal(Literal::Number(number), target),
+            (Literal::Number(number), _) => number_constant(number),
+            (Literal::Quoted(text), Some(target)) => cast_literal(Literal::Quoted(text), target),
+            (Literal::Quoted(_), None) => return Err(LiteralError::Unrepresentable),
+        }
+        .map_err(|_| LiteralError::Unrepresentable)?;
+        match value {
+            CastValue::Boolean(value) if spelling == "bool" => Ok(quote! { #value }),
+            CastValue::Smallint(value) => integer_tokens(value.into(), &spelling),
+            CastValue::Integer(value) => integer_tokens(value.into(), &spelling),
+            CastValue::Bigint(value) => integer_tokens(value, &spelling),
+            CastValue::Numeric(value) if value.is_integral() => {
+                integer_tokens(
+                    value.to_i64_rounded().ok_or(LiteralError::Unrepresentable)?,
+                    &spelling,
+                )
             }
-            "bool" => {
-                let casted: bool = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            // Numeric parsing arms. Keep them explicit (simple and clear)
-            // while still using the shared `mk_err` closure above to
-            // avoid duplicated error construction.
-            "i16" => {
-                let casted: i16 = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            "u16" => {
-                let casted: u16 = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            "i32" => {
-                let casted: i32 = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            "u32" => {
-                let casted: u32 = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            "i64" => {
-                let casted: i64 = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            "u64" => {
-                let casted: u64 = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            "usize" => {
-                let casted: usize = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            "isize" => {
-                let casted: isize = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            "f32" => float_tokens::<f32>(value, &self.rust_type).ok_or_else(mk_err)?,
-            "f64" => float_tokens::<f64>(value, &self.rust_type).ok_or_else(mk_err)?,
-            "u128" => {
-                let casted: u128 = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            "i128" => {
-                let casted: i128 = value.parse().map_err(|_| mk_err())?;
-                quote! { #casted }
-            }
-            ":: rosetta_uuid :: Uuid" => {
-                let bytes = uuid_bytes(value)
-                    .ok_or_else(mk_err)?
+            CastValue::Float4(value) if spelling == "f32" => float_tokens(value.value(), rust_type),
+            CastValue::Float8(value) if spelling == "f64" => float_tokens(value.value(), rust_type),
+            CastValue::Uuid(uuid) if target == Some(BuiltinType::Uuid) => {
+                let bytes = uuid
+                    .as_bytes()
                     .map(|byte| syn::LitInt::new(&format!("{byte:#04x}"), Span::call_site()));
-                let rust_type = &self.rust_type;
-                quote! { #rust_type::from([#(#bytes),*]) }
+                Ok(quote! { #rust_type::from([#(#bytes),*]) })
             }
-            _ => {
-                return Err(mk_err());
-            }
-        })
-    }
-
-    /// Returns whether the type is a Rust float and the value is PostgreSQL's
-    /// spelling of NaN for it.
-    pub(crate) fn is_nan_literal(&self, value: &str) -> bool {
-        matches!(self.rust_type.to_token_stream().to_string().as_str(), "f32" | "f64")
-            && matches!(FloatInput::read(value), FloatInput::NotANumber)
+            _ => Err(LiteralError::Unrepresentable),
+        }
     }
 
     /// Returns true if the `ExternalType` is of boolean type.
@@ -226,83 +203,51 @@ impl ExternalType {
     }
 }
 
-/// Returns the bytes of the UUID PostgreSQL's UUID input reads from the
-/// text, 32 hexadecimal digits in any case with an optional hyphen after
-/// every group of four but the last, all optionally within braces.
-fn uuid_bytes(text: &str) -> Option<[u8; 16]> {
-    let digits = match text.strip_prefix('{') {
-        Some(braced) => braced.strip_suffix('}')?,
-        None => text,
-    };
-    let hex_digit = |character: u8| char::from(character).to_digit(16);
-    let mut rest = digits.as_bytes();
-    let mut bytes = [0; 16];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        let [high, low, tail @ ..] = rest else {
-            return None;
-        };
-        *byte = u8::try_from((hex_digit(*high)? << 4) | hex_digit(*low)?).ok()?;
-        rest = tail;
-        if index % 2 == 1
-            && index < 15
-            && let [b'-', tail @ ..] = rest
-        {
-            rest = tail;
-        }
-    }
-    rest.is_empty().then_some(bytes)
-}
-
-/// A float literal as PostgreSQL's float input reads it.
-enum FloatInput<'text> {
-    /// A number, without the whitespace PostgreSQL ignores around it.
-    Number(&'text str),
-    /// `Infinity`, `inf` or either with a `+` sign, in any case.
-    Infinity,
-    /// `-Infinity` or `-inf`, in any case.
-    NegativeInfinity,
-    /// `NaN`, in any case and with either sign.
+/// Why a literal has no value of an external type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiteralError {
+    /// A float NaN, which PostgreSQL orders above every other float while
+    /// Rust leaves it unordered.
     NotANumber,
+    /// A literal the type holds no value of.
+    Unrepresentable,
 }
 
-impl<'text> FloatInput<'text> {
-    /// Reads the text as PostgreSQL's float input does.
-    fn read(text: &'text str) -> Self {
-        let text = text.trim_matches(|character| {
-            matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}')
-        });
-        let (negative, unsigned) = match text.strip_prefix('-') {
-            Some(unsigned) => (true, unsigned),
-            None => (false, text.strip_prefix('+').unwrap_or(text)),
-        };
-        if unsigned.eq_ignore_ascii_case("infinity") || unsigned.eq_ignore_ascii_case("inf") {
-            if negative { Self::NegativeInfinity } else { Self::Infinity }
-        } else if unsigned.eq_ignore_ascii_case("nan") {
-            Self::NotANumber
-        } else {
-            Self::Number(text)
-        }
+/// Returns the tokens of the integer as the Rust integer type spelled
+/// `rust_type`.
+fn integer_tokens(value: i64, rust_type: &str) -> Result<proc_macro2::TokenStream, LiteralError> {
+    /// Returns the tokens of the integer as `T`, if `T` holds it.
+    fn typed<T: TryFrom<i64> + ToTokens>(value: i64) -> Option<proc_macro2::TokenStream> {
+        T::try_from(value).ok().map(|value| value.to_token_stream())
     }
+    match rust_type {
+        "i16" => typed::<i16>(value),
+        "i32" => typed::<i32>(value),
+        "u32" => typed::<u32>(value),
+        "i64" => typed::<i64>(value),
+        "usize" => typed::<usize>(value),
+        _ => None,
+    }
+    .ok_or(LiteralError::Unrepresentable)
 }
 
-/// Returns the tokens of the value read as a PostgreSQL float of the Rust
-/// float type `F`, spelled `rust_type`, or `None` when the value is NaN, which
-/// PostgreSQL orders above every other float while Rust leaves it unordered,
-/// or is not a number `F` holds.
-fn float_tokens<F>(value: &str, rust_type: &syn::Type) -> Option<proc_macro2::TokenStream>
+/// Returns the tokens of the float of the Rust float type spelled
+/// `rust_type`.
+fn float_tokens<F>(
+    value: F,
+    rust_type: &syn::Type,
+) -> Result<proc_macro2::TokenStream, LiteralError>
 where
-    F: core::str::FromStr + ToTokens + Into<f64> + Copy,
+    F: ToTokens + Into<f64> + Copy,
 {
-    Some(match FloatInput::read(value) {
-        FloatInput::Infinity => quote! { #rust_type::INFINITY },
-        FloatInput::NegativeInfinity => quote! { #rust_type::NEG_INFINITY },
-        FloatInput::NotANumber => return None,
-        FloatInput::Number(number) => {
-            let number: F = number.parse().ok()?;
-            if !number.into().is_finite() {
-                return None;
-            }
-            quote! { #number }
-        }
-    })
+    let float: f64 = value.into();
+    if float.is_nan() {
+        Err(LiteralError::NotANumber)
+    } else if float.is_infinite() && float.is_sign_positive() {
+        Ok(quote! { #rust_type::INFINITY })
+    } else if float.is_infinite() {
+        Ok(quote! { #rust_type::NEG_INFINITY })
+    } else {
+        Ok(value.to_token_stream())
+    }
 }

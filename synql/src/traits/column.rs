@@ -13,7 +13,8 @@ use sql_traits::{
     errors::LookupError,
     traits::{CheckConstraintLike, ColumnLike, DataTypeLike, ForeignKeyLike, TableLike},
 };
-use sqlparser::ast::{Expr, FunctionArguments, Value, ValueWithSpan};
+use sqlparser::ast::{Expr, FunctionArguments, UnaryOperator, Value, ValueWithSpan};
+use sqlparser_expr_eval::sql_values::postgres::Literal;
 use syn::Ident;
 
 use crate::{
@@ -398,7 +399,7 @@ pub trait ColumnSynLike: ColumnLike {
         let casted_default_value = match default_value.as_str() {
             _ if external_postgres_type.is_enum() => {
                 string_literal(default_expression)
-                    .and_then(|label| external_postgres_type.cast(label).ok())
+                    .and_then(|label| external_postgres_type.cast(Literal::Quoted(label)).ok())
                     .ok_or_else(|| {
                         crate::Error::UnsupportedDefault {
                             table_name: self.table(database).table_name().to_string(),
@@ -475,9 +476,27 @@ pub trait ColumnSynLike: ColumnLike {
         database: &Self::DB,
     ) -> Option<proc_macro2::TokenStream> {
         let external_postgres_type = self.external_postgres_type(workspace, database)?;
-        let spelling = string_literal(constant)
-            .map_or_else(|| without_casts(constant).to_string(), ToOwned::to_owned);
-        external_postgres_type.cast(&spelling).ok()
+        let literal = match without_casts(constant) {
+            Expr::Value(ValueWithSpan { value: Value::SingleQuotedString(text), .. }) => {
+                Literal::Quoted(text)
+            }
+            Expr::Value(ValueWithSpan { value: Value::Number(number, _), .. }) => {
+                Literal::Number(number)
+            }
+            Expr::Value(ValueWithSpan { value: Value::Boolean(value), .. }) => {
+                return external_postgres_type.is_bool().then(|| quote! { #value });
+            }
+            Expr::UnaryOp { op: UnaryOperator::Minus, expr } => {
+                let Expr::Value(ValueWithSpan { value: Value::Number(number, _), .. }) =
+                    without_casts(expr)
+                else {
+                    return None;
+                };
+                return external_postgres_type.cast(Literal::Number(&format!("-{number}"))).ok();
+            }
+            _ => return None,
+        };
+        external_postgres_type.cast(literal).ok()
     }
 
     /// Returns whether a non-tautological check constraint of this column

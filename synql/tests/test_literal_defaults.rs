@@ -50,3 +50,38 @@ fn quoted_uuid_defaults_generate_the_uuid(db = "CREATE TABLE t (
 }
 
 }
+
+over_both_catalogs! {
+fn unquoted_defaults_generate_the_value_postgresql_assigns(db = "CREATE TABLE t (
+            id INT PRIMARY KEY,
+            flag BOOLEAN NOT NULL DEFAULT true,
+            negative INT NOT NULL DEFAULT -1,
+            whole INT NOT NULL DEFAULT 2.0
+        );", &["public"]) {
+    let workspace: Workspace = Workspace::new()
+        .name("literals")
+        .expect("A valid workspace name")
+        .core()
+        .std()
+        .into();
+    let table = db
+        .table_by_target(TargetName::new("t", false), IdentifierCase::AsWritten)
+        .expect("Unable to look up the table")
+        .expect("The table exists");
+    let default_of = |name: &str| {
+        table
+            .columns(&db)
+            .expect("Unable to look up the columns")
+            .find(|column| column.column_name() == name)
+            .expect("The column exists")
+            .default_value(&workspace, &db)
+            .expect("The column type has a Rust type")
+            .expect("The column has a default")
+            .to_string()
+    };
+    assert_eq!(default_of("flag"), quote! { true }.to_string());
+    let (negative, whole) = (-1_i32, 2_i32);
+    assert_eq!(default_of("negative"), quote! { #negative }.to_string());
+    assert_eq!(default_of("whole"), quote! { #whole }.to_string());
+}
+}
