@@ -122,28 +122,22 @@ impl ExternalType {
     ) -> Result<proc_macro2::TokenStream, LiteralError> {
         let rust_type = &self.rust_type;
         if self.is_enum() {
-            let Literal::Quoted(label) = literal else {
-                return Err(LiteralError::Unrepresentable);
-            };
             let variant = self
                 .variants()
                 .iter()
-                .find(|variant| variant.label() == label)
+                .find(|variant| literal == Literal::Quoted(variant.label()))
                 .ok_or(LiteralError::Unrepresentable)?;
             let ident = variant.ident();
             return Ok(quote! { #rust_type::#ident });
         }
         let spelling = rust_type.to_token_stream().to_string();
+        if let ("String" | "str", Literal::Quoted(text)) = (spelling.as_str(), literal) {
+            return Ok(quote! { #text });
+        }
         let target = match spelling.as_str() {
-            "String" | "str" => {
-                let Literal::Quoted(text) = literal else {
-                    return Err(LiteralError::Unrepresentable);
-                };
-                return Ok(quote! { #text });
-            }
             "bool" => Some(BuiltinType::Boolean),
             "i16" => Some(BuiltinType::Smallint),
-            "i32" | "usize" | "isize" => Some(BuiltinType::Integer),
+            "i32" | "usize" => Some(BuiltinType::Integer),
             "i64" => Some(BuiltinType::Bigint),
             "f32" => Some(BuiltinType::Real),
             "f64" => Some(BuiltinType::DoublePrecision),
@@ -228,15 +222,10 @@ fn integer_tokens(value: i64, rust_type: &str) -> Result<proc_macro2::TokenStrea
     }
     match rust_type {
         "i16" => typed::<i16>(value),
-        "u16" => typed::<u16>(value),
         "i32" => typed::<i32>(value),
         "u32" => typed::<u32>(value),
         "i64" => typed::<i64>(value),
-        "u64" => typed::<u64>(value),
-        "isize" => typed::<isize>(value),
         "usize" => typed::<usize>(value),
-        "i128" => typed::<i128>(value),
-        "u128" => typed::<u128>(value),
         _ => None,
     }
     .ok_or(LiteralError::Unrepresentable)

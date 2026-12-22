@@ -390,7 +390,11 @@ CREATE TABLE spellings (
     amount INT NOT NULL CHECK (amount < 1e0),
     grouped SMALLINT NOT NULL CHECK (grouped <> ' 1_000 '),
     ceiling INT NOT NULL CHECK (ceiling <= 2.5),
-    floor BIGINT NOT NULL CHECK (-1.5 < floor)
+    floor BIGINT NOT NULL CHECK (-1.5 < floor),
+    scaled SMALLINT NOT NULL CHECK (scaled < 2.5),
+    negated INT NOT NULL CHECK (NOT (negated > 2.5)),
+    outside INT NOT NULL CHECK (outside NOT BETWEEN 2.5 AND 10.5),
+    big BIGINT NOT NULL CHECK (big < 3000000000)
 );
 ";
 
@@ -1874,6 +1878,22 @@ fn literals_read_as_postgresql_spells_them() {
     let floor = |floor: i64| <Spellings as ValidateColumn<spellings::floor>>::validate_column(&floor);
     assert!(floor(-1).is_ok());
     assert!(floor(-2).is_err());
+    let scaled = |scaled: i16| <Spellings as ValidateColumn<spellings::scaled>>::validate_column(&scaled);
+    assert!(scaled(2).is_ok());
+    assert!(scaled(3).is_err());
+    let negated =
+        |negated: i32| <Spellings as ValidateColumn<spellings::negated>>::validate_column(&negated);
+    assert!(negated(2).is_ok());
+    assert!(negated(3).is_err());
+    let outside =
+        |outside: i32| <Spellings as ValidateColumn<spellings::outside>>::validate_column(&outside);
+    assert!(outside(2).is_ok());
+    assert!(outside(11).is_ok());
+    assert!(outside(3).is_err());
+    assert!(outside(10).is_err());
+    let big = |big: i64| <Spellings as ValidateColumn<spellings::big>>::validate_column(&big);
+    assert!(big(2_999_999_999).is_ok());
+    assert!(big(3_000_000_000).is_err());
 }
 "##;
 
