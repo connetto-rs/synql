@@ -50,6 +50,26 @@ fn an_integer_compared_with_a_fraction_it_never_equals_is_unsupported(db =
 }
 }
 
+over_both_catalogs! {
+fn a_simple_case_is_unsupported(db =
+    "CREATE TABLE t (id INT PRIMARY KEY, a INT, CHECK (CASE a WHEN 1 THEN id > 0 ELSE TRUE END));",
+    &["public"]
+) {
+    let reason = unsupported_reason(&db);
+    assert!(matches!(reason, UnsupportedCheck::Expression(_)), "Unexpected reason: {reason:?}");
+}
+}
+
+over_both_catalogs! {
+fn a_case_between_numbers_is_unsupported(db =
+    "CREATE TABLE t (id INT PRIMARY KEY, a INT, CHECK (CASE WHEN a > 1 THEN id ELSE a END > 0));",
+    &["public"]
+) {
+    let reason = unsupported_reason(&db);
+    assert!(matches!(reason, UnsupportedCheck::Expression(_)), "Unexpected reason: {reason:?}");
+}
+}
+
 #[test]
 fn a_literal_the_column_type_has_no_value_of_is_unsupported() {
     for check in ["enabled = 'maybe'", "owner <> 'five'"] {

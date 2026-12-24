@@ -15,7 +15,7 @@ use sql_traits::{
     utils::normalize_postgres_type,
 };
 use sqlparser::ast::{
-    BinaryOperator, CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr,
+    BinaryOperator, CaseWhen, CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArguments, Interval, UnaryOperator, Value, ValueWithSpan,
 };
 use sqlparser_expr_eval::{
@@ -187,6 +187,18 @@ fn literal_value(expr: &Expr) -> Option<&Value> {
     match through_kept_casts(expr) {
         Expr::Value(ValueWithSpan { value, .. }) => Some(value),
         _ => None,
+    }
+}
+
+/// Returns whether the expression is NULL, written as it is or cast to
+/// `boolean`, as PostgreSQL prints the missing `ELSE` of a boolean `CASE`.
+fn is_null_boolean(expr: &Expr) -> bool {
+    match unnest(expr) {
+        Expr::Value(ValueWithSpan { value: Value::Null, .. }) => true,
+        Expr::Cast { expr: inner, data_type: DataType::Boolean | DataType::Bool, .. } => {
+            is_null_boolean(inner)
+        }
+        _ => false,
     }
 }
 
@@ -1465,6 +1477,133 @@ where
         })
     }
 
+    /// Translates a searched `CASE` between booleans into an `if` chain, which
+    /// evaluates the conditions in order up to the first that is TRUE and then
+    /// its result alone, NULL when none is TRUE and there is no `ELSE`.
+    fn searched_case(
+        &self,
+        case: &Expr,
+        conditions: &[CaseWhen],
+        else_result: Option<&Expr>,
+    ) -> Result<Operand<'workspace, 'db, DB>, Error> {
+        let boolean = |expr: &Expr| {
+            let operand = self.operand(expr, None)?;
+            if operand.ty.is_bool() {
+                Ok(operand)
+            } else {
+                Err(self.unsupported(UnsupportedCheck::Expression(case.to_string())))
+            }
+        };
+        let result = |expr: Option<&Expr>| {
+            match expr {
+                Some(expr) if !is_null_boolean(expr) => boolean(expr),
+                _ => {
+                    Ok(Operand {
+                        nullable: true,
+                        ..Self::literal_operand(quote! { None::<bool> }, self.workspace.bool())
+                    })
+                }
+            }
+        };
+
+        let mut columns = Vec::new();
+        let mut branches = Vec::with_capacity(conditions.len());
+        let mut default = None;
+        for CaseWhen { condition, result: chosen } in conditions {
+            let condition = boolean(condition)?;
+            columns.extend(condition.columns.iter().copied());
+            // A condition that is always FALSE never chooses its result, and
+            // one that is always TRUE leaves the rest of the `CASE` unread.
+            match condition.constant() {
+                Some(false) => {}
+                Some(true) => {
+                    default = Some(result(Some(chosen))?);
+                    break;
+                }
+                None => {
+                    let chosen = result(Some(chosen))?;
+                    columns.extend(chosen.columns.iter().copied());
+                    branches.push((condition, chosen));
+                }
+            }
+        }
+        let default = match default {
+            Some(default) => default,
+            None => result(else_result)?,
+        };
+        columns.extend(default.columns.iter().copied());
+        if branches.is_empty() {
+            return Ok(Operand { columns, ..default });
+        }
+        Ok(Operand { columns, ..Self::if_chain(branches, default) })
+    }
+
+    /// Joins boolean results, each chosen by the condition it is paired with,
+    /// and the default into an `if` chain.
+    fn if_chain(
+        branches: Vec<(Operand<'workspace, 'db, DB>, Operand<'workspace, 'db, DB>)>,
+        default: Operand<'workspace, 'db, DB>,
+    ) -> Operand<'workspace, 'db, DB> {
+        let nullable = default.nullable || branches.iter().any(|(_, chosen)| chosen.nullable);
+        let value = |operand: Operand<'workspace, 'db, DB>| {
+            if nullable { operand.as_option() } else { operand.tokens }
+        };
+        let mut conditions: Vec<TokenStream> = Vec::with_capacity(branches.len());
+        let mut results: Vec<TokenStream> = Vec::with_capacity(branches.len());
+        for (condition, chosen) in branches {
+            // An `if` does not take a block as its condition.
+            let condition = if condition.nullable || condition.binding == Binding::Block {
+                let condition = condition.as_option_receiver();
+                quote! { #condition == Some(true) }
+            } else {
+                condition.tokens
+            };
+            let chosen = value(chosen);
+            match (conditions.last_mut(), results.last()) {
+                (Some(previous), Some(result)) if result.to_string() == chosen.to_string() => {
+                    previous.extend(quote! { || #condition });
+                }
+                _ => {
+                    conditions.push(condition);
+                    results.push(chosen);
+                }
+            }
+        }
+        let ty = default.ty;
+        let mut otherwise = value(default);
+        // A last condition choosing between the two boolean literals is itself
+        // the result, or its negation.
+        let negated = match (results.last(), otherwise.to_string().as_str()) {
+            (Some(result), "false") if result.to_string() == "true" => Some(false),
+            (Some(result), "true") if result.to_string() == "false" => Some(true),
+            _ => None,
+        };
+        if let Some(negated) = negated
+            && let Some(condition) = conditions.pop()
+        {
+            results.pop();
+            otherwise = if negated {
+                quote! { !(#condition) }
+            } else {
+                condition
+            };
+        }
+        let (tokens, binding) = if conditions.is_empty() {
+            (otherwise, Binding::Loose)
+        } else {
+            (quote! { #(if #conditions { #results } else)* { #otherwise } }, Binding::Block)
+        };
+        Operand {
+            tokens,
+            binding,
+            nullable,
+            by_reference: false,
+            borrowed: None,
+            ty,
+            columns: Vec::new(),
+        }
+    }
+
     /// Translates `IS NULL` or `IS NOT NULL`, which is never NULL itself.
     fn null_test(&self, expr: &Expr, is_null: bool) -> Result<Operand<'workspace, 'db, DB>, Error> {
         let operand = self.operand(expr, None)?;
@@ -1596,6 +1735,9 @@ where
                 self.logical(op, left, right)
             }
             Expr::UnaryOp { op: UnaryOperator::Not, expr: negated } => self.negation(negated),
+            Expr::Case { operand: None, conditions, else_result, .. } => {
+                self.searched_case(expr, conditions, else_result.as_deref())
+            }
             Expr::Between { expr: value, negated, low, high } => {
                 self.between(value, low, high, *negated)
             }
