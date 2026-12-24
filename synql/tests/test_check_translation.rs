@@ -13,6 +13,8 @@ CREATE FUNCTION is_lowercase(TEXT) RETURNS BOOLEAN AS 'SELECT $1 = lower($1)' LA
 CREATE FUNCTION is_shorter(TEXT, TEXT) RETURNS BOOLEAN AS 'SELECT length($1) < length($2)' LANGUAGE SQL;
 CREATE FUNCTION is_positive(INT) RETURNS BOOLEAN AS 'SELECT $1 > 0' LANGUAGE SQL;
 CREATE FUNCTION is_ordered(INT, INT) RETURNS BOOLEAN AS 'SELECT $1 <= $2' LANGUAGE SQL;
+CREATE FUNCTION is_unit(TEXT) RETURNS BOOLEAN AS $$SELECT $1 IN ('m', 'km', 's')$$ LANGUAGE SQL;
+CREATE FUNCTION is_commensurable(TEXT, TEXT) RETURNS BOOLEAN AS $$SELECT ($1 = 's') = ($2 = 's')$$ LANGUAGE SQL;
 CREATE TABLE ranges (
     id INT PRIMARY KEY,
     low INT NOT NULL,
@@ -398,6 +400,37 @@ CREATE TABLE spellings (
     outside INT NOT NULL CHECK (outside NOT BETWEEN 2.5 AND 10.5),
     big BIGINT NOT NULL CHECK (big < 3000000000)
 );
+CREATE TABLE declarations (
+    id INT PRIMARY KEY,
+    unit TEXT,
+    unit_code TEXT,
+    CONSTRAINT value_declarations_unit_kind
+        CHECK (CASE WHEN is_unit(unit) THEN is_commensurable(unit, unit_code) ELSE TRUE END)
+);
+CREATE TABLE measures (
+    id INT PRIMARY KEY,
+    unit TEXT NOT NULL,
+    unit_code TEXT NOT NULL,
+    CHECK (CASE WHEN is_unit(unit) THEN is_commensurable(unit, unit_code) ELSE TRUE END)
+);
+CREATE TABLE gauges (
+    id INT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (CASE WHEN kind ~ '^x' THEN length(kind) > 3 ELSE kind <> 'y' END),
+    level INT CHECK (CASE WHEN level IS NULL THEN FALSE WHEN level IS NOT NULL THEN level >= 0 END),
+    trusted BOOLEAN NOT NULL,
+    CHECK (CASE WHEN kind = 'percent' THEN level <= 100 WHEN level > 10 THEN kind = 'high' END),
+    CHECK (trusted OR NOT CASE WHEN level = 7 THEN TRUE ELSE FALSE END),
+    CHECK (CASE WHEN trusted THEN NULL WHEN kind = 'none' THEN FALSE ELSE TRUE END)
+);
+CREATE TABLE choices (
+    id INT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    level INT NOT NULL,
+    trusted BOOLEAN NOT NULL,
+    CHECK (CASE WHEN trusted THEN TRUE WHEN level > 10 THEN TRUE ELSE kind = 'a' END),
+    CHECK (CASE WHEN trusted THEN level > 0 WHEN kind = 'b' THEN FALSE ELSE TRUE END),
+    CHECK (CASE WHEN level = 99 THEN FALSE ELSE TRUE END)
+);
 ";
 
 const CHECKS_MANIFEST: &str = r#"[package]
@@ -464,6 +497,29 @@ pub fn is_even(value: &i32) -> Result<(), Rejected> {
 pub fn is_ordered(first: &i32, second: &i32) -> Result<(), Rejected> {
     if first <= second { Ok(()) } else { Err(Rejected("not ordered")) }
 }
+
+/// Accepts a known unit.
+///
+/// # Errors
+///
+/// Rejects any other text.
+pub fn is_unit(unit: &str) -> Result<(), Rejected> {
+    if matches!(unit, "m" | "km" | "s") { Ok(()) } else { Err(Rejected("not a unit")) }
+}
+
+/// Accepts two units of one dimension.
+///
+/// # Errors
+///
+/// Rejects units of different dimensions.
+///
+/// # Panics
+///
+/// Panics when `unit` is no unit.
+pub fn is_commensurable(unit: &str, other: &str) -> Result<(), Rejected> {
+    assert!(is_unit(unit).is_ok(), "`{unit}` is no unit");
+    if (unit == "s") == (other == "s") { Ok(()) } else { Err(Rejected("not commensurable")) }
+}
 "#;
 
 const ASSERTIONS_MANIFEST: &str = r#"[package]
@@ -515,6 +571,10 @@ synql-check-translation-bounds.workspace = true
 synql-check-translation-flagged_bounds.workspace = true
 synql-check-translation-handles.workspace = true
 synql-check-translation-spellings.workspace = true
+synql-check-translation-declarations.workspace = true
+synql-check-translation-measures.workspace = true
+synql-check-translation-gauges.workspace = true
+synql-check-translation-choices.workspace = true
 rosetta-utc.workspace = true
 rosetta-uuid.workspace = true
 serde_json.workspace = true
@@ -1898,6 +1958,90 @@ fn literals_read_as_postgresql_spells_them() {
     assert!(big(2_999_999_999).is_ok());
     assert!(big(3_000_000_000).is_err());
 }
+
+#[test]
+fn case_evaluates_only_the_chosen_branch() {
+    use synql_check_translation_declarations::declarations;
+    use synql_check_translation_measures::measures;
+    let declare = |unit: Option<&str>, unit_code: Option<&str>| {
+        let mut values = declarations::table::empty_new_values();
+        SetColumn::<declarations::unit>::set_column(&mut values, unit.map(str::to_owned));
+        SetColumn::<declarations::unit_code>::set_column(&mut values, unit_code.map(str::to_owned));
+        ValidateRecord::<declarations::table>::validate_record(&values)
+    };
+    assert!(declare(Some("km"), Some("m")).is_ok());
+    assert!(is_check_violation(declare(Some("km"), Some("s"))));
+    assert!(declare(Some("furlong"), Some("s")).is_ok());
+    assert!(declare(Some("km"), None).is_ok());
+    assert!(declare(None, Some("s")).is_ok());
+
+    let measure = |unit: &str, unit_code: &str| {
+        let mut values = measures::table::empty_new_values();
+        SetColumn::<measures::unit>::set_column(&mut values, unit.to_owned());
+        SetColumn::<measures::unit_code>::set_column(&mut values, unit_code.to_owned());
+        ValidateRecord::<measures::table>::validate_record(&values)
+    };
+    assert!(measure("km", "m").is_ok());
+    assert!(is_check_violation(measure("km", "s")));
+    assert!(measure("furlong", "s").is_ok());
+}
+
+#[test]
+fn case_with_literal_or_repeated_results() {
+    use synql_check_translation_choices::choices;
+    let validate = |kind: &str, level: i32, trusted: bool| {
+        let mut values = choices::table::empty_new_values();
+        SetColumn::<choices::kind>::set_column(&mut values, kind.to_owned());
+        SetColumn::<choices::level>::set_column(&mut values, level);
+        SetColumn::<choices::trusted>::set_column(&mut values, trusted);
+        ValidateRecord::<choices::table>::validate_record(&values)
+    };
+    assert!(validate("b", 5, true).is_ok());
+    assert!(is_check_violation(validate("b", 0, true)));
+    assert!(validate("c", 11, false).is_ok());
+    assert!(is_check_violation(validate("b", 11, false)));
+    assert!(validate("a", 5, false).is_ok());
+    assert!(is_check_violation(validate("c", 5, false)));
+    let level = <<choices::table as TableExt>::NewValues as ValidateColumn<choices::level>>::validate_column;
+    assert!(level(&98).is_ok());
+    assert!(is_check_violation(level(&99)));
+}
+
+#[test]
+fn case_takes_the_first_true_condition_and_is_null_without_else() {
+    use synql_check_translation_gauges::gauges;
+    type Gauges = <gauges::table as TableExt>::NewValues;
+    let validate = |kind: &str, level: Option<i32>, trusted: bool| {
+        let mut values = gauges::table::empty_new_values();
+        SetColumn::<gauges::kind>::set_column(&mut values, kind.to_owned());
+        SetColumn::<gauges::level>::set_column(&mut values, level);
+        SetColumn::<gauges::trusted>::set_column(&mut values, trusted);
+        ValidateRecord::<gauges::table>::validate_record(&values)
+    };
+    assert!(validate("percent", Some(50), true).is_ok());
+    assert!(is_check_violation(validate("percent", Some(101), true)));
+    assert!(validate("high", Some(11), true).is_ok());
+    assert!(is_check_violation(validate("low", Some(11), true)));
+    assert!(validate("low", Some(5), true).is_ok());
+    assert!(validate("low", None, true).is_ok());
+
+    assert!(validate("low", Some(7), true).is_ok());
+    assert!(is_check_violation(validate("low", Some(7), false)));
+    assert!(validate("low", Some(8), false).is_ok());
+    assert!(validate("low", None, false).is_ok());
+
+    assert!(validate("none", Some(5), true).is_ok());
+    assert!(is_check_violation(validate("none", Some(5), false)));
+
+    let kind = |kind: &str| <Gauges as ValidateColumn<gauges::kind>>::validate_column(&kind.to_owned());
+    assert!(kind("xray").is_ok());
+    assert!(is_check_violation(kind("xr")));
+    assert!(kind("z").is_ok());
+    assert!(is_check_violation(kind("y")));
+    let level = |level: i32| <Gauges as ValidateColumn<gauges::level>>::validate_column(&level);
+    assert!(level(0).is_ok());
+    assert!(is_check_violation(level(-1)));
+}
 "##;
 
 /// Returns the build directory for the generated workspace.
@@ -1918,6 +2062,11 @@ fn assert_generated_validation<Database: SynQLDatabaseLike>(database: &Database)
             ExternalFunction::new("is_positive", syn::parse_quote!(::checks::is_positive)),
             ExternalFunction::new("is_even", syn::parse_quote!(::checks::is_even)),
             ExternalFunction::new("is_ordered", syn::parse_quote!(::checks::is_ordered)),
+            ExternalFunction::new("is_unit", syn::parse_quote!(::checks::is_unit)),
+            ExternalFunction::new(
+                "is_commensurable",
+                syn::parse_quote!(::checks::is_commensurable),
+            ),
         ])
         .into();
     let synql: SynQL<_> = SynQL::new(database, &workspace_path)

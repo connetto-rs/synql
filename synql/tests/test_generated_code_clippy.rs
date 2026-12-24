@@ -49,3 +49,25 @@ fn keys_of_cloned_and_checked_columns_pass_clippy(db = TEXT_KEYS, &["public"]) {
     assert_clippy_accepts(&db);
 }
 }
+
+const CASES: &str = "
+CREATE TABLE gauges (
+    id INT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (CASE WHEN kind ~ '^x' THEN length(kind) > 3 ELSE kind <> 'y' END),
+    level INT,
+    trusted BOOLEAN NOT NULL,
+    CHECK (CASE WHEN trusted THEN level > 1 ELSE TRUE END),
+    CHECK (CASE WHEN trusted THEN kind = 'a' WHEN level > 10 THEN kind = 'b' ELSE TRUE END),
+    CHECK (CASE WHEN trusted THEN level <= 100 WHEN level > 10 THEN kind = 'high' END),
+    CHECK (trusted OR NOT CASE WHEN level = 7 THEN TRUE ELSE FALSE END),
+    CHECK (CASE WHEN trusted THEN kind = 'a' WHEN kind = 'none' THEN FALSE ELSE TRUE END),
+    CHECK (CASE WHEN trusted THEN TRUE WHEN level > 10 THEN TRUE ELSE kind LIKE 'a%' END),
+    CHECK (CASE WHEN kind LIKE 'a%' THEN kind ~ 'b$' WHEN level > 10 THEN FALSE ELSE trusted END),
+    CHECK (NOT CASE WHEN trusted THEN kind = 'a' ELSE kind = 'b' END)
+);";
+
+over_both_catalogs! {
+fn searched_cases_pass_clippy(db = CASES, &["public"]) {
+    assert_clippy_accepts(&db);
+}
+}
