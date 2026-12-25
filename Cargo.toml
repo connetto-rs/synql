@@ -25,6 +25,7 @@ enumflags2 = "0.7.12"
 serde = { version = "1.0", features = ["derive"] }
 toml = "1.2"
 toml_edit = "0.25"
+toml_parser = "1.1"
 
 # sql-traits and pg_diesel patch sqlparser and diesel to main only in their
 # own roots, which Cargo does not propagate.

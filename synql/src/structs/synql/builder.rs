@@ -59,6 +59,7 @@ pub struct SynQLBuilder<'db, DB: SynQLDatabaseLike> {
     repository: Option<String>,
     workspace_toml: WorkspaceToml,
     generate_rustfmt: bool,
+    format_code: bool,
     generate_queryable_by_name: bool,
     sink_crate_name: Option<String>,
     dag_sink_crate_prefix: Option<String>,
@@ -94,6 +95,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
             repository: None,
             workspace_toml: WorkspaceToml::Untouched,
             generate_rustfmt: false,
+            format_code: false,
             generate_queryable_by_name: false,
             sink_crate_name: None,
             dag_sink_crate_prefix: None,
@@ -271,6 +273,20 @@ impl<'db, DB: SynQLDatabaseLike> SynQLBuilder<'db, DB> {
     #[inline]
     pub fn generate_rustfmt(mut self) -> Self {
         self.generate_rustfmt = true;
+        self
+    }
+
+    /// Sets to lay out the generated code as `cargo fmt` does, with the
+    /// installed `rustfmt` and the configuration it finds for each file, the
+    /// one [`generate_rustfmt`](Self::generate_rustfmt) writes included.
+    ///
+    /// A generation leaves alone the files which already hold what it
+    /// writes, so with this a workspace formatted with `cargo fmt` is only
+    /// rebuilt where the generated code changes.
+    #[must_use]
+    #[inline]
+    pub fn format_code(mut self) -> Self {
+        self.format_code = true;
         self
     }
 
@@ -524,6 +540,7 @@ impl<'db, DB: SynQLDatabaseLike> From<SynQLBuilder<'db, DB>> for SynQL<'db, DB> 
             edition: builder.edition,
             workspace_toml: builder.workspace_toml,
             generate_rustfmt: builder.generate_rustfmt,
+            format_code: builder.format_code,
             generate_queryable_by_name: builder.generate_queryable_by_name,
             sink_crate_name: builder.sink_crate_name,
             dag_sink_crate_prefix: builder.dag_sink_crate_prefix,

@@ -9,6 +9,7 @@ mod workspace;
 pub(crate) use workspace::toml_string;
 pub use workspace::{Workspace, WorkspaceBuilder, WorkspaceBuilderError};
 mod external_crate;
+mod generated_file;
 pub use external_crate::{ExternalCrate, ExternalCrateBuilder};
 mod enum_variant;
 pub use enum_variant::EnumVariant;

@@ -5,7 +5,7 @@ use std::io::Write;
 use sql_relations::prelude::TableLike;
 
 use crate::{
-    structs::{SynQL, TomlDependency, Workspace},
+    structs::{SynQL, TomlDependency, Workspace, generated_file::write_manifest},
     traits::{SynQLDatabaseLike, table::TableSynLike},
 };
 
@@ -17,8 +17,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
         tables: &[&DB::Table],
         workspace: &Workspace,
     ) -> Result<Vec<String>, crate::Error> {
-        let cargo_toml_path = tables[0].crate_absolute_path(workspace).join("Cargo.toml");
-        let mut buffer = std::fs::File::create(cargo_toml_path)?;
+        let mut buffer = Vec::new();
         let name = tables[0].crate_name(workspace);
         let table_names: Vec<&str> = tables.iter().map(TableLike::table_name).collect();
         let (last, others) = table_names.split_last().expect("A crate holds at least one table");
@@ -54,6 +53,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
         writeln!(buffer, "\n[lints]")?;
         writeln!(buffer, "workspace = true")?;
 
+        write_manifest(&tables[0].crate_absolute_path(workspace).join("Cargo.toml"), &buffer)?;
         Ok(workspace_dependencies)
     }
 

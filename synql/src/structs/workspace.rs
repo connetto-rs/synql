@@ -13,6 +13,7 @@ use syn::Type;
 
 use crate::structs::{
     BaseCrates, ExternalCrate, ExternalFunctionRef, ExternalTypeRef, TomlDependency,
+    generated_file::write_file,
 };
 
 #[derive(Debug, Clone)]
@@ -256,8 +257,7 @@ impl Workspace {
     pub fn write_rustfmt(&self) -> std::io::Result<()> {
         use std::io::Write;
 
-        let rustfmt_path = self.path.join("rustfmt.toml");
-        let mut buffer = std::fs::File::create(rustfmt_path)?;
+        let mut buffer = Vec::new();
 
         writeln!(buffer, "edition = \"{}\"", self.edition)?;
         writeln!(buffer, "max_width = 100")?;
@@ -275,7 +275,7 @@ impl Workspace {
         writeln!(buffer, "fn_single_line = false")?;
         writeln!(buffer, "where_single_line = false")?;
 
-        Ok(())
+        write_file(&self.path.join("rustfmt.toml"), &buffer)
     }
 }
 

@@ -204,6 +204,16 @@ pub enum Error {
         /// The parse error.
         source: syn::Error,
     },
+    #[error("Code generated for `{}` cannot be formatted by `rustfmt`: {reason}", path.display())]
+    /// `rustfmt`, which
+    /// [`SynQLBuilder::format_code`](crate::structs::SynQLBuilder::format_code)
+    /// lays the generated code out with, cannot be run or refuses the code.
+    Rustfmt {
+        /// Path of the file the code was generated for.
+        path: std::path::PathBuf,
+        /// Why `rustfmt` cannot be run, or what it reports.
+        reason: String,
+    },
     #[error("The base workspace description does not parse: {0}")]
     /// A base workspace description that is not the TOML synql writes.
     InvalidBaseDescription(#[from] toml::de::Error),

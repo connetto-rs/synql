@@ -4,7 +4,6 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use sql_relations::prelude::{ColumnLike, TableLike};
 
-use super::write_rust_file;
 use crate::{
     structs::{SynQL, Workspace},
     traits::{SynQLDatabaseLike, column::ColumnSynLike, table::TableSynLike},
@@ -49,7 +48,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             #multi_table_header
             #(#table_items)*
         };
-        write_rust_file(&lib_rs_path, content)
+        self.write_rust_file(&lib_rs_path, content)
     }
 
     /// Returns the ident of the public module holding the items of `table`

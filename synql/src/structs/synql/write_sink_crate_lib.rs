@@ -5,7 +5,6 @@ use std::{collections::HashSet, path::Path};
 use proc_macro2::TokenStream;
 use quote::quote;
 
-use super::write_rust_file;
 use crate::{
     structs::{SynQL, Workspace},
     traits::{SynQLDatabaseLike, table::TableSynLike},
@@ -17,6 +16,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
     /// so rustdoc links to the table crates instead of rendering every model
     /// again in the sink crate.
     pub(super) fn write_sink_crate_lib(
+        &self,
         workspace: &Workspace,
         sink_crate_path: &Path,
         tables: &[&DB::Table],
@@ -52,6 +52,6 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
 
             #(#items)*
         };
-        write_rust_file(&lib_rs_path, content)
+        self.write_rust_file(&lib_rs_path, content)
     }
 }

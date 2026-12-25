@@ -6,9 +6,11 @@ use std::path::Path;
 use proc_macro2::TokenStream;
 use quote::quote;
 
-use super::write_rust_file;
 use crate::{
-    structs::{BaseWorkspace, DescribedCrate, SynQL, Workspace},
+    structs::{
+        BaseWorkspace, DescribedCrate, SynQL, Workspace,
+        generated_file::{write_file, write_manifest},
+    },
     traits::{SynQLDatabaseLike, UserDefinedTypeSynLike, table::TableSynLike},
 };
 
@@ -48,8 +50,8 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
         let crate_path = workspace.path().join(workspace.crate_base_path()).join(&name);
         let src_path = crate_path.join("src");
         std::fs::create_dir_all(&src_path)?;
-        std::fs::write(
-            crate_path.join("Cargo.toml"),
+        write_manifest(
+            &crate_path.join("Cargo.toml"),
             format!(
                 "{}\n[lints]\nworkspace = true\n",
                 workspace.package_section(
@@ -59,10 +61,11 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
                         workspace.name()
                     ),
                 )
-            ),
+            )
+            .as_bytes(),
         )?;
         self.write_description(sql, crates, workspace, &crate_path)?;
-        write_rust_file(&src_path.join("lib.rs"), Self::description_constants())
+        self.write_rust_file(&src_path.join("lib.rs"), Self::description_constants())
     }
 
     /// Writes, at the root of the crate at `crate_path`, the description of
@@ -86,8 +89,8 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
         if workspace.is_single_crate() {
             description = description.single_crate();
         }
-        std::fs::write(crate_path.join(DESCRIPTION_FILE), description.to_toml())?;
-        std::fs::write(crate_path.join(SQL_FILE), sql)?;
+        write_file(&crate_path.join(DESCRIPTION_FILE), description.to_toml().as_bytes())?;
+        write_file(&crate_path.join(SQL_FILE), sql.as_bytes())?;
         Ok(())
     }
 

@@ -5,9 +5,8 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use sql_traits::traits::UserDefinedTypeLike;
 
-use super::write_rust_file;
 use crate::{
-    structs::{SynQL, Workspace},
+    structs::{SynQL, Workspace, generated_file::write_manifest},
     traits::{SynQLDatabaseLike, UserDefinedTypeSynLike},
 };
 
@@ -34,6 +33,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
     /// Writes the crate holding the Rust enum of the provided enum type and
     /// returns the names of the workspace dependencies it declares.
     pub(super) fn write_enum_crate(
+        &self,
         user_defined_type: &DB::UserDefinedType,
         workspace: &Workspace,
     ) -> Result<[&'static str; 2], crate::Error> {
@@ -63,8 +63,8 @@ sqlite = ["diesel/sqlite"]
 workspace = true
 "#
         );
-        std::fs::write(crate_path.join("Cargo.toml"), cargo_toml)?;
-        write_rust_file(&src_path.join("lib.rs"), Self::enum_items(user_defined_type))?;
+        write_manifest(&crate_path.join("Cargo.toml"), cargo_toml.as_bytes())?;
+        self.write_rust_file(&src_path.join("lib.rs"), Self::enum_items(user_defined_type))?;
         Ok(["serde", "diesel"])
     }
 
