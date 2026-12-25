@@ -32,7 +32,9 @@ use time_requirements::{prelude::TimeTracker, task::Task};
 use crate::{
     structs::{
         BaseCrates, BaseWorkspace, ExternalCrate, TomlDependency, Workspace,
-        external_crate::MaximalNumberOfColumns, toml_string,
+        external_crate::MaximalNumberOfColumns,
+        generated_file::{rustfmt, write_file, write_manifest},
+        toml_string,
     },
     traits::{SynQLDatabaseLike, UserDefinedTypeSynLike, table::TableSynLike},
 };
@@ -56,22 +58,6 @@ pub type SinkCallback<'db, T, D> =
 /// dependencies for the sink crate.
 pub type SinkTomlCallback<'db, D> =
     Box<dyn Fn(&D) -> Result<Option<TomlDependency>, crate::Error> + 'db>;
-
-/// Writes `content` to the Rust file at `path`, laid out by `prettyplease`
-/// so that the file reads as written and every statement sits on its own
-/// line, whether or not `cargo fmt` runs over it.
-///
-/// # Errors
-///
-/// Returns [`Error::UnparsableCode`](crate::Error::UnparsableCode) when
-/// `content` does not parse as a Rust file, and
-/// [`Error::IO`](crate::Error::IO) when the file cannot be written.
-fn write_rust_file(path: &Path, content: TokenStream) -> Result<(), crate::Error> {
-    let file = syn::parse2::<syn::File>(content)
-        .map_err(|source| crate::Error::UnparsableCode { path: path.to_path_buf(), source })?;
-    std::fs::write(path, prettyplease::unparse(&file))?;
-    Ok(())
-}
 
 /// Returns whether the relative paths `left` and `right` name the same
 /// directory, whether or not they start with `./`.
@@ -177,6 +163,8 @@ pub struct SynQL<'db, DB: SynQLDatabaseLike> {
     workspace_toml: WorkspaceToml,
     /// Whether to also generate the rustfmt configuration file.
     generate_rustfmt: bool,
+    /// Whether `rustfmt` lays out the generated code.
+    format_code: bool,
     /// Whether every generated model derives diesel's `QueryableByName`.
     generate_queryable_by_name: bool,
     /// Whether to also generate a crate which imports all the table crates.
@@ -220,6 +208,29 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         crate_base_path: &'db Path,
     ) -> SynQLBuilder<'db, DB> {
         SynQLBuilder::new(database, path, crate_base_path)
+    }
+
+    /// Writes `content` to the Rust file at `path`, laid out by `prettyplease`
+    /// so that every statement sits on its own line, and then by `rustfmt`
+    /// when the generation formats its code. A file already holding the
+    /// result is left alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnparsableCode`](crate::Error::UnparsableCode) when
+    /// `content` does not parse as a Rust file,
+    /// [`Error::Rustfmt`](crate::Error::Rustfmt) when `rustfmt` fails, and
+    /// [`Error::IO`](crate::Error::IO) when the file cannot be written.
+    fn write_rust_file(&self, path: &Path, content: TokenStream) -> Result<(), crate::Error> {
+        let file = syn::parse2::<syn::File>(content)
+            .map_err(|source| crate::Error::UnparsableCode { path: path.to_path_buf(), source })?;
+        let code = prettyplease::unparse(&file);
+        if self.format_code {
+            write_file(path, &rustfmt(path, self.edition, &code)?)?;
+        } else {
+            write_file(path, code.as_bytes())?;
+        }
+        Ok(())
     }
 
     fn skip_table(&self, table: &DB::Table) -> Result<bool, crate::Error> {
@@ -621,7 +632,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
     ) -> Result<(), crate::Error> {
         use std::io::Write;
 
-        let mut buffer = std::fs::File::create(self.path.join("Cargo.toml"))?;
+        let mut buffer = Vec::new();
 
         writeln!(buffer, "[workspace]")?;
         writeln!(buffer, "resolver = \"2\"")?;
@@ -675,7 +686,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         writeln!(buffer, "redundant_explicit_links = \"forbid\"")?;
         writeln!(buffer, "invalid_rust_codeblocks = \"forbid\"")?;
 
-        Ok(())
+        Ok(write_manifest(&self.path.join("Cargo.toml"), &buffer)?)
     }
 
     /// Returns whether the single crate of `workspace` enables the `sqlite`
@@ -974,6 +985,14 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
         let mut time_tracker = TimeTracker::new("SQL Workspace Generation");
         let mut member_dependencies: HashSet<String> = HashSet::new();
 
+        // Written before the code, whose layout it decides.
+        if self.generate_rustfmt {
+            let workspace_rustfmt_task = Task::new("workspace_rustfmt");
+            std::fs::create_dir_all(workspace.path())?;
+            workspace.write_rustfmt()?;
+            time_tracker.add_or_extend_completed_task(workspace_rustfmt_task);
+        }
+
         if single_crate {
             let writing_single_crate = Task::new("writing_single_crate");
             member_dependencies.extend(self.write_single_crate(&workspace)?);
@@ -982,7 +1001,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
             for user_defined_type in self.enum_types(&workspace) {
                 let writing_enum_crate = Task::new("writing_enum_crate");
                 member_dependencies.extend(
-                    Self::write_enum_crate(user_defined_type, &workspace)?.map(str::to_owned),
+                    self.write_enum_crate(user_defined_type, &workspace)?.map(str::to_owned),
                 );
                 time_tracker.add_or_extend_completed_task(writing_enum_crate);
             }
@@ -1035,7 +1054,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
             for callback in &self.sink_callbacks {
                 sink_items.extend(callback(&sink_tables, self.database, &workspace)?);
             }
-            Self::write_sink_crate_lib(&workspace, &sink_crate_path, &sink_tables, &sink_items)?;
+            self.write_sink_crate_lib(&workspace, &sink_crate_path, &sink_tables, &sink_items)?;
             time_tracker.add_or_extend_completed_task(writing_sink_lib);
         }
 
@@ -1077,7 +1096,7 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
 
                 let writing_sink_lib =
                     Task::new(&format!("writing_sink_crate_lib_{sink_crate_name}"));
-                Self::write_sink_crate_lib(&workspace, &sink_crate_path, &dag_tables, &[])?;
+                self.write_sink_crate_lib(&workspace, &sink_crate_path, &dag_tables, &[])?;
                 time_tracker.add_or_extend_completed_task(writing_sink_lib);
             }
         }
@@ -1091,12 +1110,6 @@ impl<'db, DB: SynQLDatabaseLike> SynQL<'db, DB> {
                 self.extend_toml(&entries)?;
             }
             time_tracker.add_or_extend_completed_task(workspace_toml_task);
-        }
-
-        if self.generate_rustfmt {
-            let workspace_rustfmt_task = Task::new("workspace_rustfmt");
-            workspace.write_rustfmt()?;
-            time_tracker.add_or_extend_completed_task(workspace_rustfmt_task);
         }
 
         Ok(time_tracker)

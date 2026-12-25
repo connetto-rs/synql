@@ -5,7 +5,7 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike};
 
 use super::{WorkspaceTomlEntries, same_path};
 use crate::{
-    structs::{SynQL, TomlDependency, WorkspaceManifestDefect},
+    structs::{SynQL, TomlDependency, WorkspaceManifestDefect, generated_file::write_manifest},
     traits::SynQLDatabaseLike,
 };
 
@@ -41,7 +41,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             Err(error) => return Err(error.into()),
         };
         match extend_manifest(&manifest, entries) {
-            Ok(extended) => Ok(std::fs::write(&manifest_path, extended)?),
+            Ok(extended) => Ok(write_manifest(&manifest_path, extended.as_bytes())?),
             Err(defect) => {
                 Err(crate::Error::UnextendableWorkspaceManifest { path: manifest_path, defect })
             }

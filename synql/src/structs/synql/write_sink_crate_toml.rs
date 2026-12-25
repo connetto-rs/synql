@@ -3,7 +3,7 @@
 use std::{collections::HashSet, io::Write, path::Path};
 
 use crate::{
-    structs::{SynQL, TomlDependency, Workspace},
+    structs::{SynQL, TomlDependency, Workspace, generated_file::write_manifest},
     traits::{SynQLDatabaseLike, table::TableSynLike},
 };
 
@@ -19,8 +19,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
         tables: &[&DB::Table],
         dependencies: &[TomlDependency],
     ) -> Result<Vec<String>, crate::Error> {
-        let cargo_toml_path = sink_crate_path.join("Cargo.toml");
-        let mut buffer = std::fs::File::create(cargo_toml_path)?;
+        let mut buffer = Vec::new();
         write!(buffer, "{}", workspace.package_section(sink_crate_name, description))?;
 
         // Add dependencies
@@ -49,6 +48,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
         writeln!(buffer, "\n[lints]")?;
         writeln!(buffer, "workspace = true")?;
 
+        write_manifest(&sink_crate_path.join("Cargo.toml"), &buffer)?;
         Ok(workspace_dependencies)
     }
 }
