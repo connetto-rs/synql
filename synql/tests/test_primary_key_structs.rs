@@ -1,7 +1,8 @@
 //! A table keyed by several columns gets a key struct, which its model returns,
 //! which converts into the keys of the tables it extends, which the models of
 //! the tables referencing it return and their builders take, and which finds
-//! its row. A name the key surface would share with a column is refused.
+//! its row. Every reference of a table is named apart from the others, and a
+//! name the key surface would share with a column is refused.
 //!
 //! The test generates a workspace, adds a crate of assertions over the
 //! generated code, and runs the assertions with `cargo test` on SQLite.
@@ -314,5 +315,114 @@ fn assert_key_name_clash<DB: SynQLDatabaseLike>(db: &DB, table: &str, name: &str
 over_both_catalogs! {
 fn a_column_named_key_clashes_with_the_key_getter(db = "CREATE TABLE secrets (namespace_id UUID, id UUID, key TEXT NOT NULL, PRIMARY KEY (namespace_id, id));", &["public"]) {
     assert_key_name_clash(&db, "secrets", "key");
+}
+}
+
+const REFERENCES: &str = "
+CREATE TABLE declarations (
+    owner_namespace_id UUID,
+    owner_id UUID,
+    namespace_id UUID,
+    id UUID,
+    PRIMARY KEY (owner_namespace_id, owner_id, namespace_id, id)
+);
+CREATE TABLE properties (
+    model_namespace_id UUID,
+    model_id UUID,
+    namespace_id UUID,
+    id UUID,
+    PRIMARY KEY (model_namespace_id, model_id, namespace_id, id)
+);
+CREATE TABLE places (
+    namespace_id UUID,
+    id UUID,
+    PRIMARY KEY (namespace_id, id)
+);
+CREATE TABLE bindings (
+    id UUID PRIMARY KEY,
+    template_namespace_id UUID NOT NULL,
+    template_id UUID NOT NULL,
+    variable_namespace_id UUID NOT NULL,
+    variable_id UUID NOT NULL,
+    source_template_namespace_id UUID NOT NULL,
+    source_template_id UUID NOT NULL,
+    source_variable_namespace_id UUID NOT NULL,
+    source_variable_id UUID NOT NULL,
+    FOREIGN KEY (template_namespace_id, template_id, variable_namespace_id, variable_id)
+        REFERENCES declarations (owner_namespace_id, owner_id, namespace_id, id),
+    FOREIGN KEY (source_template_namespace_id, source_template_id, source_variable_namespace_id, source_variable_id)
+        REFERENCES declarations (owner_namespace_id, owner_id, namespace_id, id)
+);
+CREATE TABLE measurements (
+    id UUID PRIMARY KEY,
+    property_model_namespace_id UUID NOT NULL,
+    property_model_id UUID NOT NULL,
+    property_namespace_id UUID NOT NULL,
+    property_id UUID NOT NULL,
+    FOREIGN KEY (property_model_namespace_id, property_model_id, property_namespace_id, property_id)
+        REFERENCES declarations (owner_namespace_id, owner_id, namespace_id, id),
+    FOREIGN KEY (property_model_namespace_id, property_model_id, property_namespace_id, property_id)
+        REFERENCES properties (model_namespace_id, model_id, namespace_id, id)
+);
+CREATE TABLE trips (
+    id UUID PRIMARY KEY,
+    departure_space UUID NOT NULL,
+    departure UUID NOT NULL,
+    arrival_space UUID NOT NULL,
+    arrival UUID NOT NULL,
+    FOREIGN KEY (departure_space, departure) REFERENCES places (namespace_id, id),
+    FOREIGN KEY (arrival_space, arrival) REFERENCES places (namespace_id, id)
+);
+CREATE TABLE invoices (
+    id UUID PRIMARY KEY,
+    namespace_id UUID NOT NULL,
+    paid UUID NOT NULL,
+    FOREIGN KEY (namespace_id, paid) REFERENCES places (namespace_id, id)
+);
+";
+
+over_both_catalogs! {
+fn every_reference_of_a_table_has_its_own_name(db = REFERENCES, &["public"]) {
+    let temp_dir = tempfile::tempdir().expect("Unable to create temporary directory");
+    let workspace_path = temp_dir.path().join("demo");
+    generate(&db, &workspace_path).expect("Unable to generate workspace");
+
+    let mut contents = String::new();
+    for entry in std::fs::read_dir(workspace_path.join("models")).expect("Unable to list the crates") {
+        let path = entry.expect("Unable to read an entry").path().join("src/lib.rs");
+        contents.push_str(&std::fs::read_to_string(path).expect("Unable to read a crate"));
+    }
+    for (model, expected) in [
+        ("Binding", ["source_variable_key", "variable_key"].as_slice()),
+        ("Measurement", &["declaration_key", "property_key"]),
+        ("Trip", &["arrival_space_arrival_key", "departure_space_departure_key"]),
+        ("Invoice", &["place_key"]),
+    ] {
+        let (_, methods) =
+            contents.split_once(&format!("impl {model} {{")).expect("The model has methods");
+        let methods = methods.split_once("impl").map_or(methods, |(methods, _)| methods);
+        let mut getters: Vec<_> = methods
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub fn ")?.split_once("(&self)"))
+            .map(|(name, _)| name)
+            .filter(|name| name.ends_with("_key"))
+            .collect();
+        getters.sort_unstable();
+        assert_eq!(getters, expected, "The key getters of `{model}`");
+    }
+}
+}
+
+over_both_catalogs! {
+fn two_references_over_the_same_columns_into_one_table_clash(db = "
+CREATE TABLE places (namespace_id UUID, id UUID, PRIMARY KEY (namespace_id, id));
+CREATE TABLE trips (
+    id UUID PRIMARY KEY,
+    departure_namespace_id UUID NOT NULL,
+    departure_id UUID NOT NULL,
+    FOREIGN KEY (departure_namespace_id, departure_id) REFERENCES places (namespace_id, id),
+    FOREIGN KEY (departure_namespace_id, departure_id) REFERENCES places (namespace_id, id)
+);", &["public"]) {
+    assert_key_name_clash(&db, "trips", "departure_namespace_id_departure_id_key");
 }
 }
