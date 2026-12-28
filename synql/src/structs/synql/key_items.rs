@@ -45,18 +45,35 @@ fn derived_method_name<C: ColumnSynLike>(column: &C) -> String {
 }
 
 /// Returns the name of the getter of a reference whose host columns are
-/// `pairs` of host and referenced column names, named after the prefix every
-/// host column adds to its referenced column, as `owner_key` for
-/// `owner_namespace_id, owner_id` referencing `namespace_id, id`, and else
-/// after `referenced_singular`, as `parent_key`.
+/// `pairs` of host and referenced column names, named after the one prefix
+/// host columns add to their referenced column, as `variable_key` for
+/// `template_id, variable_id` referencing `owner_id, id`, and after
+/// `referenced_singular`, as `parent_key`, when they add none or several.
 fn reference_name(pairs: &[(String, String)], referenced_singular: &str) -> String {
-    let mut prefixes =
-        pairs.iter().map(|(host, referenced)| host.strip_suffix(referenced.as_str()));
+    let mut prefixes = pairs
+        .iter()
+        .filter_map(|(host, referenced)| host.strip_suffix(referenced.as_str())?.strip_suffix('_'))
+        .filter(|prefix| !prefix.is_empty());
     match prefixes.next() {
-        Some(Some(prefix)) if !prefix.is_empty() && prefixes.all(|other| other == Some(prefix)) => {
-            format!("{}_key", prefix.strip_suffix('_').unwrap_or(prefix))
-        }
+        Some(prefix) if prefixes.all(|other| other == prefix) => format!("{prefix}_key"),
         _ => format!("{referenced_singular}_key"),
+    }
+}
+
+/// Gives every reference sharing its name with another one the name `rename`
+/// returns for it.
+fn rename_shared<DB: DatabaseLike>(
+    references: &mut [KeyReference<'_, DB>],
+    rename: impl Fn(&KeyReference<'_, DB>) -> String,
+) {
+    let shared: Vec<_> = references
+        .iter()
+        .map(|reference| references.iter().filter(|other| other.name == reference.name).count() > 1)
+        .collect();
+    for (reference, shared) in references.iter_mut().zip(shared) {
+        if shared {
+            reference.name = rename(reference);
+        }
     }
 }
 
@@ -222,7 +239,9 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
 
     /// Returns the foreign keys of `table` referencing the whole primary key
     /// of a table keyed by several columns, other than its extension keys,
-    /// whose referenced keys its own key converts into.
+    /// whose referenced keys its own key converts into. References sharing a
+    /// name are named after their referenced tables, and those still sharing
+    /// one after all their host columns.
     fn key_references<'db>(
         &'db self,
         table: &'db DB::Table,
@@ -262,6 +281,18 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
                 name,
             });
         }
+        rename_shared(&mut references, |reference: &KeyReference<'_, DB>| {
+            format!("{}_key", reference.referenced_table.table_singular_snake_name())
+        });
+        rename_shared(&mut references, |reference: &KeyReference<'_, DB>| {
+            let mut name = String::new();
+            for column in &reference.host_columns {
+                name.push_str(&column.column_snake_name());
+                name.push('_');
+            }
+            name.push_str("key");
+            name
+        });
         Ok(references)
     }
 
