@@ -90,6 +90,9 @@ fn test_dag_sink_generation(db =
     // instead of rendering each model page again.
     let output = Command::new("cargo")
         .args(["doc", "--no-deps", "--package", "sink_comments"])
+		// Pin the target directory so an inherited CARGO_TARGET_DIR does not
+		// move the documentation away from the path asserted below.
+		.env("CARGO_TARGET_DIR", workspace_path.join("target"))
         .current_dir(&workspace_path)
         .output()?;
     if !output.status.success() {
