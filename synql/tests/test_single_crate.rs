@@ -6,7 +6,7 @@
 mod catalog;
 mod common;
 
-use std::{path::Path, str::FromStr};
+use std::path::Path;
 
 use common::{crate_directories, run};
 use quote::quote;
@@ -115,7 +115,9 @@ fn a_single_crate_holds_the_whole_workspace(database = SCHEMA, &["public", "auth
     let description = std::fs::read_to_string(workspace_path.join("single/synql.toml"))
         .expect("The single crate carries the description");
     assert_eq!(
-        BaseWorkspace::from_str(&description).expect("The description parses").sql(),
+        BaseWorkspace::from_description(&description, &[SCHEMA])
+            .expect("The description parses")
+            .sql(),
         SCHEMA
     );
 

@@ -5,7 +5,7 @@
 mod catalog;
 mod common;
 
-use std::{path::Path, str::FromStr};
+use std::path::Path;
 
 use common::{crate_directories, run};
 use synql::prelude::*;
@@ -35,7 +35,8 @@ fn generate<DB: SynQLDatabaseLike>(
     base: Option<BaseWorkspace>,
     path: &Path,
 ) -> BaseWorkspace {
-    let full_sql = base.as_ref().map_or_else(|| sql.to_owned(), |base| base.sql() + sql);
+    let base_sql = base.as_ref().map(BaseWorkspace::sql);
+    let full_sql = base_sql.clone().unwrap_or_default() + sql;
     let database = read_catalog(&full_sql, &["public"]);
     let mut builder = SynQL::new(&database, path)
         .name(name)
@@ -56,7 +57,16 @@ fn generate<DB: SynQLDatabaseLike>(
     );
     let description = std::fs::read_to_string(crate_path.join("synql.toml"))
         .expect("The workspace writes its description crate");
-    BaseWorkspace::from_str(&description).expect("The description parses")
+    assert!(!description.contains("CREATE"), "{description}");
+    let sqls: Vec<&str> = base_sql.as_deref().into_iter().chain([sql]).collect();
+    assert!(matches!(
+        BaseWorkspace::from_description(&description, &sqls[1..]),
+        Err(synql::Error::DescribedSqlCount { .. })
+    ));
+    let described =
+        BaseWorkspace::from_description(&description, &sqls).expect("The description parses");
+    assert_eq!(described.sql(), full_sql);
+    described
 }
 
 over_both_catalogs! {

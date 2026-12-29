@@ -13,7 +13,7 @@ mod catalog;
 #[expect(dead_code, reason = "this test lists no crate directories")]
 mod common;
 
-use std::{path::Path, str::FromStr};
+use std::path::Path;
 
 use common::run;
 use synql::prelude::*;
@@ -48,7 +48,9 @@ fn generate_layer<DB: SynQLDatabaseLike>(
 ) -> Result<(), synql::Error> {
     let description =
         std::fs::read_to_string(path.join("demo/synql.toml")).expect("The core describes itself");
-    let base = BaseWorkspace::from_str(&description).expect("The description parses").path(".");
+    let base = BaseWorkspace::from_description(&description, &[CORE_SQL])
+        .expect("The description parses")
+        .path(".");
     let database = read_catalog(&(base.sql() + sql), &["public"]);
     let synql: SynQL<_> = configure(
         SynQL::new(&database, path).name(name).sql(sql).base(base).extend_workspace_toml(),
