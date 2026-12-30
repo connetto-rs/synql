@@ -77,8 +77,7 @@ fn rename_shared<DB: DatabaseLike>(
     }
 }
 
-/// The setters of a key on a builder, through one trait setting it in full
-/// and, for a table whose hierarchy checks its values, one checking it.
+/// The setter of a key on a builder, through one trait setting it in full.
 struct KeySetter<'name> {
     /// The name of the setter, `key` for the key of the table itself.
     name: &'name str,
@@ -130,60 +129,6 @@ impl KeySetter<'_> {
                 fn #setter_ref(&mut self, key: #key_path) -> &mut Self {
                     #(::diesel_builders::SetColumn::<#column_paths>::set_column(self, #values);)*
                     self
-                }
-            }
-        }
-    }
-
-    /// Returns the trait checking and setting the key on every builder
-    /// whose columns accept it, with its blanket implementation.
-    fn try_set_tokens(&self) -> TokenStream {
-        let Self { name, trait_name, key_path, column_paths, values, table_bound, .. } = self;
-        let try_set_trait = format_ident!("TrySet{trait_name}");
-        let try_setter = format_ident!("try_{name}");
-        let try_setter_ref = format_ident!("try_{name}_ref");
-        let trait_documentation =
-            format!("Checks and sets {} from one key on its builder.", self.subject);
-        let documentation = format!("Checks and sets {} from `key`.", self.assigned);
-        quote! {
-            #[doc = #trait_documentation]
-            pub trait #try_set_trait: Sized {
-                #[doc = #documentation]
-                #[doc = ""]
-                #[doc = "# Errors"]
-                #[doc = ""]
-                #[doc = "Returns a validation error if a column or a propagated value is rejected."]
-                fn #try_setter_ref(
-                    &mut self,
-                    key: #key_path,
-                ) -> Result<&mut Self, ::validation_errors::ValidationError>;
-                #[doc = #documentation]
-                #[doc = ""]
-                #[doc = "# Errors"]
-                #[doc = ""]
-                #[doc = "Returns a validation error if a column or a propagated value is rejected."]
-                #[inline]
-                fn #try_setter(
-                    mut self,
-                    key: #key_path,
-                ) -> Result<Self, ::validation_errors::ValidationError> {
-                    self.#try_setter_ref(key)?;
-                    Ok(self)
-                }
-            }
-            impl<T> #try_set_trait for T
-            where
-                T: #table_bound #(::diesel_builders::TrySetColumn<#column_paths>)+*,
-                #(::validation_errors::ValidationError:
-                    From<<T as ::diesel_builders::ValidateColumn<#column_paths>>::Error>,)*
-            {
-                #[inline]
-                fn #try_setter_ref(
-                    &mut self,
-                    key: #key_path,
-                ) -> Result<&mut Self, ::validation_errors::ValidationError> {
-                    #(::diesel_builders::TrySetColumn::<#column_paths>::try_set_column(self, #values)?;)*
-                    Ok(self)
                 }
             }
         }
@@ -604,11 +549,7 @@ impl<DB: SynQLDatabaseLike> SynQL<'_, DB> {
             subject,
             assigned,
         };
-        let mut tokens = setter.set_tokens();
-        if table.has_non_tautological_check_constraints_in_hierarchy(database)? {
-            tokens.extend(setter.try_set_tokens());
-        }
-        Ok(tokens)
+        Ok(setter.set_tokens())
     }
 
     /// Returns the conversions of the key of `table` into the key of every
