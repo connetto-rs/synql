@@ -30,7 +30,7 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
 
-      - uses: LucaCappelletti94/cargo-refquiem@4c4cb6e435a08431b024f96d8ed724a33409399c # v0.4.2
+      - uses: LucaCappelletti94/cargo-refquiem@b40f6285925fc65f6658a7832cf3bd5f6227b490 # v0.4.6
         with:
           mode: post
           payload: ${{ runner.temp }}/refquiem-payload
