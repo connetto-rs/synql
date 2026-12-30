@@ -4,7 +4,6 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
-    str::FromStr,
 };
 
 use serde::{Deserialize, Serialize};
@@ -17,11 +16,12 @@ use crate::structs::TomlDependency;
 /// A workspace whose SQL is recorded with
 /// [`SynQLBuilder::sql`](crate::structs::SynQLBuilder::sql) describes itself
 /// in its description crate, named after the workspace with a `-synql`
-/// suffix, whose `DESCRIPTION` constant holds the text this type parses. A
-/// workspace written as a single crate with
+/// suffix, whose `DESCRIPTION` and `SQL` constants
+/// [`from_description`](Self::from_description) reads. A workspace written
+/// as a single crate with
 /// [`SynQLBuilder::single_crate`](crate::structs::SynQLBuilder::single_crate)
-/// carries the constant in that crate instead. A downstream generator
-/// depends on the crate holding the constant, parses its own SQL on top of
+/// carries the constants in that crate instead. A downstream generator
+/// depends on the crate holding the constants, parses its own SQL on top of
 /// [`sql`](Self::sql) and passes the description to
 /// [`SynQLBuilder::base`](crate::structs::SynQLBuilder::base). synql then
 /// generates only the downstream tables and enum types, whose crates depend
@@ -33,20 +33,18 @@ use crate::structs::TomlDependency;
 /// # Example
 ///
 /// ```rust
-/// use std::str::FromStr;
-///
 /// use synql::prelude::*;
 ///
-/// let base = BaseWorkspace::from_str(
+/// let base = BaseWorkspace::from_description(
 ///     r#"
 ///     name = "core"
 ///     version = "0.1.0"
-///     sql = "CREATE TABLE users (id INT PRIMARY KEY);"
 ///
 ///     [[crates]]
 ///     name = "core-users"
 ///     tables = ["users"]
 ///     "#,
+///     &["CREATE TABLE users (id INT PRIMARY KEY);"],
 /// )?;
 /// assert_eq!(base.sql(), "CREATE TABLE users (id INT PRIMARY KEY);\n");
 /// # Ok::<(), synql::Error>(())
@@ -64,7 +62,9 @@ pub struct BaseWorkspace {
     /// downstream workspace, in place of crates.io or the git source.
     #[serde(skip)]
     path: Option<PathBuf>,
-    /// SQL the workspace applies on top of its own base.
+    /// SQL the workspace applies on top of its own base, which its
+    /// description leaves to the `SQL` constant beside it.
+    #[serde(skip)]
     sql: String,
     /// Crates the workspace generated.
     #[serde(default)]
@@ -146,15 +146,29 @@ impl BaseCrates {
     }
 }
 
-impl FromStr for BaseWorkspace {
-    type Err = crate::Error;
-
-    fn from_str(description: &str) -> Result<Self, Self::Err> {
-        Ok(toml::from_str(description)?)
-    }
-}
-
 impl BaseWorkspace {
+    /// Reads the `DESCRIPTION` of a workspace with `sqls`, the `SQL` of each
+    /// of its bases, the deepest first, followed by its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the description does not parse, or if `sqls` does
+    /// not hold one SQL for each workspace it describes.
+    pub fn from_description(description: &str, sqls: &[&str]) -> Result<Self, crate::Error> {
+        let mut workspace: Self = toml::from_str(description)?;
+        let described = workspace.levels().count();
+        if sqls.len() != described {
+            return Err(crate::Error::DescribedSqlCount { described, given: sqls.len() });
+        }
+        let mut level = Some(&mut workspace);
+        for sql in sqls.iter().rev() {
+            let Some(current) = level else { break };
+            (*sql).clone_into(&mut current.sql);
+            level = current.base.as_deref_mut();
+        }
+        Ok(workspace)
+    }
+
     /// Describes the workspace `name` at `version`, applying `sql` on top of
     /// `base` and holding `crates`.
     pub(crate) fn new(
@@ -182,7 +196,8 @@ impl BaseWorkspace {
         self
     }
 
-    /// Returns the description as the TOML text [`FromStr`] parses.
+    /// Returns the description, without its SQL, as the TOML text
+    /// [`from_description`](Self::from_description) parses.
     pub(crate) fn to_toml(&self) -> String {
         toml::to_string(self).expect("A description holds only strings, lists and tables")
     }

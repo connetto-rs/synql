@@ -131,6 +131,15 @@ pub enum Error {
         /// The key item that would take it too.
         second: String,
     },
+    #[error("The description covers {described} workspaces, but {given} SQL texts were given")]
+    /// A number of SQL texts other than one for the described workspace and
+    /// one for each of its bases.
+    DescribedSqlCount {
+        /// How many workspaces the description covers, its bases included.
+        described: usize,
+        /// How many SQL texts were given.
+        given: usize,
+    },
     #[error("A workspace written as a single crate has no sink crate")]
     /// A sink crate or a DAG sink crate prefix set together with
     /// [`SynQLBuilder::single_crate`](crate::structs::SynQLBuilder::single_crate),
