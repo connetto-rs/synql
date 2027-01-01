@@ -313,16 +313,24 @@ pub trait ColumnSynLike: ColumnLike {
         Ok(triangular_same_as_decorators)
     }
 
+    /// Returns whether the SQL default of this column is `NULL`, which it is
+    /// when the schema spells none.
+    fn has_null_default(&self) -> bool {
+        self.default_expression().is_none_or(is_null_literal)
+    }
+
     /// Generates the default decorator for this column.
     ///
-    /// A column without a SQL default, or whose default is `NULL`, and a key
-    /// the database assigns get none. A column the builder must hold a value
-    /// for, a primary key column or one a `mandatory` or `discretionary`
-    /// decorator ties to another builder, gets
-    /// `#[table_model(default = ...)]` with [the Rust value of its
-    /// default](Self::default_value). Every other column gets
-    /// `#[table_model(database_default)]`, so an insert whose caller never
-    /// sets it leaves the column out and the database applies its default.
+    /// A key the database assigns and a `NOT NULL` column without a SQL
+    /// default get none. A column the builder must hold a value for, a primary
+    /// key column or one a `mandatory` or `discretionary` decorator ties to
+    /// another builder, gets `#[table_model(default = ...)]` with [the Rust
+    /// value of its default](Self::default_value), or none when that default
+    /// is `NULL`. Every other column gets `#[table_model(database_default)]`,
+    /// so an insert whose caller never sets it leaves the column out and the
+    /// database applies its default, `NULL` when the schema spells none.
+    /// PostgreSQL requires the `INSERT` privilege on every column a statement
+    /// names, so a role lacking it on such a column can still insert the row.
     ///
     /// # Arguments
     ///
@@ -345,7 +353,7 @@ pub trait ColumnSynLike: ColumnLike {
         database: &Self::DB,
     ) -> Result<proc_macro2::TokenStream, crate::Error> {
         if self.is_database_assigned_key(database)?
-            || self.default_expression().is_none_or(is_null_literal)
+            || (self.has_null_default() && !self.is_nullable(database)?)
         {
             return Ok(quote! {});
         }

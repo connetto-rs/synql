@@ -10,7 +10,7 @@ use quote::quote;
 use sql_traits::{
     errors::LookupError,
     structs::{ExpressionContext, ExpressionScope},
-    traits::{CheckConstraintLike, DatabaseLike, TableLike},
+    traits::{CheckConstraintLike, ColumnLike, DatabaseLike, TableLike},
 };
 use sqlparser::ast::{BinaryOperator, CastKind, Expr, visit_expressions};
 
@@ -98,7 +98,16 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
             .collect::<Vec<_>>();
         let table_ident = table.table_snake_ident();
         let pattern = quote! { (#(Some(#column_idents)),*) };
-        let values = quote! { (#(<Self as diesel_builders::MayGetColumn<#table_ident::#column_idents>>::may_get_column_ref(self)),*) };
+        // An insert leaves an unset nullable column out, and the database
+        // stores `NULL` when the column has no other default.
+        let unset_values = relevant_optional_columns
+            .iter()
+            .map(|column| {
+                Ok((column.is_nullable(database)? && column.has_null_default())
+                    .then(|| quote! { .or(Some(&None)) }))
+            })
+            .collect::<Result<Vec<_>, LookupError>>()?;
+        let values = quote! { (#(<Self as diesel_builders::MayGetColumn<#table_ident::#column_idents>>::may_get_column_ref(self) #unset_values),*) };
         Ok(match checks.as_slice() {
             // From the 2024 edition on, a single condition joins the pattern
             // in a let chain rather than nesting in its block.
