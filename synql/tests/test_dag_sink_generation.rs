@@ -89,7 +89,7 @@ fn test_dag_sink_generation(db =
     // The sink crate documents its re-exports as links to the table crates
     // instead of rendering each model page again.
     let output = Command::new("cargo")
-        .args(["doc", "--no-deps", "--package", "sink_comments"])
+        .args(["doc", "--no-deps", "--package", "sink_comments", "--target-dir", "target"])
         .current_dir(&workspace_path)
         .output()?;
     if !output.status.success() {
