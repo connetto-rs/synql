@@ -43,7 +43,11 @@ enum Binding {
     Postfix,
     /// A dereference or a negation.
     Prefix,
-    /// A binary operation or a `match`.
+    /// A chain of `&&`.
+    And,
+    /// A chain of `||`.
+    Or,
+    /// Any other binary operation or a `match`.
     Loose,
     /// A block, which an `if` condition takes only as an operand.
     Block,
@@ -83,11 +87,16 @@ impl<DB: DatabaseLike> Operand<'_, '_, DB> {
     /// Returns the expression ready to be the operand of an operator.
     fn operand(&self) -> TokenStream {
         let tokens = &self.tokens;
-        if matches!(self.binding, Binding::Loose | Binding::Block) {
-            quote! { (#tokens) }
-        } else {
-            quote! { #tokens }
+        match self.binding {
+            Binding::Postfix | Binding::Prefix => quote! { #tokens },
+            Binding::And | Binding::Or | Binding::Loose | Binding::Block => quote! { (#tokens) },
         }
+    }
+
+    /// Returns the expression ready to be a term of a chain of `&&` or `||`,
+    /// which takes the terms of a chain of the same operator as its own.
+    fn term(&self, chain: Binding) -> TokenStream {
+        if self.binding == chain { self.tokens.clone() } else { self.operand() }
     }
 
     /// Returns a reference to the value of the expression.
@@ -1449,26 +1458,26 @@ where
             return Ok(Operand { columns, ..left });
         }
         let nullable = left.nullable || right.nullable;
-        let tokens = if nullable {
+        let (tokens, binding) = if nullable {
             let (left_option, right_option) = (left.as_option(), right.as_option());
-            quote! {
+            let tokens = quote! {
                 match (#left_option, #right_option) {
                     (Some(#absorbing), _) | (_, Some(#absorbing)) => Some(#absorbing),
                     (Some(_), Some(_)) => Some(!#absorbing),
                     _ => None,
                 }
-            }
+            };
+            (tokens, Binding::Loose)
+        } else if is_and {
+            let (left, right) = (left.term(Binding::And), right.term(Binding::And));
+            (quote! { #left && #right }, Binding::And)
         } else {
-            let (left_tokens, right_tokens) = (left.operand(), right.operand());
-            if is_and {
-                quote! { #left_tokens && #right_tokens }
-            } else {
-                quote! { #left_tokens || #right_tokens }
-            }
+            let (left, right) = (left.term(Binding::Or), right.term(Binding::Or));
+            (quote! { #left || #right }, Binding::Or)
         };
         Ok(Operand {
             tokens,
-            binding: Binding::Loose,
+            binding,
             nullable,
             by_reference: false,
             borrowed: None,
