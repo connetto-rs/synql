@@ -100,13 +100,11 @@ pub trait CheckConstraintSynLike: CheckConstraintLike {
         let pattern = quote! { (#(Some(#column_idents)),*) };
         // An insert leaves an unset nullable column out, and the database
         // stores `NULL` when the column has no other default.
-        let unset_values = relevant_optional_columns
-            .iter()
-            .map(|column| {
-                Ok((column.is_nullable(database)? && column.has_null_default())
-                    .then(|| quote! { .or(Some(&None)) }))
-            })
-            .collect::<Result<Vec<_>, LookupError>>()?;
+        let mut unset_values = Vec::with_capacity(relevant_optional_columns.len());
+        for column in &relevant_optional_columns {
+            let is_null_when_unset = column.is_nullable(database)? && column.has_null_default();
+            unset_values.push(is_null_when_unset.then(|| quote! { .or(Some(&None)) }));
+        }
         let values = quote! { (#(<Self as diesel_builders::MayGetColumn<#table_ident::#column_idents>>::may_get_column_ref(self) #unset_values),*) };
         Ok(match checks.as_slice() {
             // From the 2024 edition on, a single condition joins the pattern
