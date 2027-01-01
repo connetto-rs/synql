@@ -1,5 +1,5 @@
-//! Unset columns with SQL defaults receive their stored values from the
-//! database.
+//! Unset columns with SQL defaults, and unset nullable columns, receive their
+//! stored values from the database.
 //!
 //! The test generates a workspace, adds a crate of assertions over the
 //! generated code, and runs the assertions with `cargo test` against SQLite
@@ -19,7 +19,15 @@ CREATE TABLE rules (
     name TEXT NOT NULL,
     in_use BOOLEAN NOT NULL DEFAULT FALSE,
     note TEXT DEFAULT 'none',
-    priority INT NOT NULL DEFAULT next_priority()
+    priority INT NOT NULL DEFAULT next_priority(),
+    editor TEXT,
+    reviewer TEXT DEFAULT NULL
+);
+CREATE TABLE signatures (
+    id INT PRIMARY KEY,
+    author TEXT,
+    editor TEXT,
+    CHECK (author IS NOT NULL OR editor IS NOT NULL)
 );
 ";
 
@@ -32,20 +40,22 @@ edition = "2024"
 diesel = { workspace = true, features = ["sqlite", "returning_clauses_for_sqlite_3_35"] }
 diesel-builders.workspace = true
 defaults-rules.workspace = true
+defaults-signatures.workspace = true
 "#;
 
-const ASSERTIONS_TEST: &str = r#"//! Assertions over columns with a SQL default, on SQLite.
+const ASSERTIONS_TEST: &str = r#"//! Assertions over columns the database fills, on SQLite.
 
 use diesel::{connection::SimpleConnection, prelude::*};
-use diesel_builders::prelude::*;
+use diesel_builders::{BuilderError, prelude::*};
 use defaults_rules::*;
+use defaults_signatures::*;
 
-/// Opens an in-memory SQLite database whose table stands in for the
-/// PostgreSQL one.
+/// Opens an in-memory SQLite database whose tables stand in for the
+/// PostgreSQL ones.
 ///
 /// Each SQLite default differs from the PostgreSQL default of its column, so
 /// a model holding the SQLite value shows that the insert left the column
-/// out.
+/// out. The signatures carry no check, so only the builder can refuse one.
 fn connection() -> SqliteConnection {
     let mut connection = SqliteConnection::establish(":memory:").expect("open SQLite");
     // The typed DSL has no form for DDL.
@@ -56,10 +66,17 @@ fn connection() -> SqliteConnection {
                 name TEXT NOT NULL,
                 in_use INTEGER NOT NULL DEFAULT 1,
                 note TEXT DEFAULT 'kept',
-                priority INTEGER NOT NULL DEFAULT 7
+                priority INTEGER NOT NULL DEFAULT 7,
+                editor TEXT DEFAULT 'left out',
+                reviewer TEXT DEFAULT 'left out'
+            );
+            CREATE TABLE signatures (
+                id INTEGER PRIMARY KEY NOT NULL,
+                author TEXT,
+                editor TEXT
             );",
         )
-        .expect("create the stand-in table");
+        .expect("create the stand-in tables");
     connection
 }
 
@@ -70,11 +87,15 @@ fn unset_columns_take_the_database_default() {
     assert_eq!(builder.may_get_column_ref::<rules::in_use>(), None);
     assert_eq!(builder.may_get_column_ref::<rules::note>(), None);
     assert_eq!(builder.may_get_column_ref::<rules::priority>(), None);
+    assert_eq!(builder.may_get_column_ref::<rules::editor>(), None);
+    assert_eq!(builder.may_get_column_ref::<rules::reviewer>(), None);
 
     let rule = builder.insert(&mut connection).expect("insert the rule without its defaulted columns");
     assert_eq!(rule.get_column_ref::<rules::in_use>(), &true);
     assert_eq!(rule.get_column_ref::<rules::note>(), &Some("kept".to_owned()));
     assert_eq!(rule.get_column_ref::<rules::priority>(), &7);
+    assert_eq!(rule.get_column_ref::<rules::editor>(), &Some("left out".to_owned()));
+    assert_eq!(rule.get_column_ref::<rules::reviewer>(), &Some("left out".to_owned()));
 }
 
 #[test]
@@ -86,11 +107,30 @@ fn set_columns_are_written() {
         .in_use(false)
         .note(None::<String>)
         .priority(9)
+        .editor(None::<String>)
+        .reviewer("Ada".to_owned())
         .insert(&mut connection)
         .expect("insert the rule with every column set");
     assert_eq!(rule.get_column_ref::<rules::in_use>(), &false);
     assert_eq!(rule.get_column_ref::<rules::note>(), &None);
     assert_eq!(rule.get_column_ref::<rules::priority>(), &9);
+    assert_eq!(rule.get_column_ref::<rules::editor>(), &None);
+    assert_eq!(rule.get_column_ref::<rules::reviewer>(), &Some("Ada".to_owned()));
+}
+
+#[test]
+fn checks_read_an_unset_nullable_column_as_null() {
+    let mut connection = connection();
+    let unsigned = signatures::table::builder().id(1).insert(&mut connection);
+    assert!(matches!(unsigned, Err(BuilderError::Validation(_))), "{unsigned:?}");
+
+    let signature = signatures::table::builder()
+        .id(1)
+        .author("Ada".to_owned())
+        .insert(&mut connection)
+        .expect("insert a signature without its editor");
+    assert_eq!(signature.get_column_ref::<signatures::author>(), &Some("Ada".to_owned()));
+    assert_eq!(signature.get_column_ref::<signatures::editor>(), &None);
 }
 "#;
 
