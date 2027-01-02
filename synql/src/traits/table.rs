@@ -403,7 +403,9 @@ where
     }
 
     /// Returns the decorators for the foreign keys of this table, excluding
-    /// those which are not already handled by same-as relations.
+    /// those that same-as relations already handle and the reference from the
+    /// whole primary key to the primary key of an extended table, which
+    /// `ancestors(...)` already declares.
     ///
     /// # Arguments
     ///
@@ -419,9 +421,17 @@ where
         database: &Self::DB,
         workspace: &Workspace,
     ) -> Result<Vec<proc_macro2::TokenStream>, LookupError> {
+        let primary_key_length = self.primary_key_columns(database)?.count();
         let mut fks = Vec::new();
         for foreign_key in foreign_keys_by_position(self, database)? {
             if foreign_key.is_vertical_same_as(database)? {
+                continue;
+            }
+            // An extension key may also pair columns outside the primary key,
+            // which `ancestors(...)` does not declare.
+            if foreign_key.is_extension_foreign_key(database)?
+                && foreign_key.host_columns(database)?.count() == primary_key_length
+            {
                 continue;
             }
             // The same-as decorators of a triangle form one two-column key per
