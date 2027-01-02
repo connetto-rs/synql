@@ -24,6 +24,7 @@ CREATE TABLE notes (
     body TEXT NOT NULL
 );
 CREATE TABLE documents (id UUID PRIMARY KEY REFERENCES resources (id), title TEXT NOT NULL);
+CREATE TABLE labels (resource_id UUID PRIMARY KEY REFERENCES resources (id), label TEXT NOT NULL);
 ";
 
 /// Generates the workspace `name` of `sql` at `path` on top of `base`, and
@@ -106,7 +107,13 @@ fn a_downstream_workspace_builds_on_the_crates_of_its_base(read_catalog) {
 
     assert_eq!(
         crate_directories(&downstream_path),
-        ["downstream-documents", "downstream-notes", "downstream-sink", "downstream-synql"]
+        [
+            "downstream-documents",
+            "downstream-labels",
+            "downstream-notes",
+            "downstream-sink",
+            "downstream-synql"
+        ]
     );
     let manifest = std::fs::read_to_string(downstream_path.join("Cargo.toml"))
         .expect("Unable to read the workspace manifest");
